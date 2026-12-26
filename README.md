@@ -108,7 +108,9 @@ colour per project, one tick per chat.
 - `Bookmark this chat (favourite)` — the star button
 
 The whole toolbar is one compact row at the bottom-right of the middle pane — back, forward,
-star, ALL, SHRINK — evenly spaced, sized with the same adaptive scale as the rails. Click
+star, ALL, SHRINK — evenly spaced and comfortably sized (about 40px tall at 100% UI scale,
+scaled with the same adaptive factor as the rails). Bookmark a chat with the star: the button
+fills in purple, and the chat appears under **★ Bookmarked chats** at the top of the ☰ map. Click
 ALL/SHRINK again while they show `…` to stop early. Bookmarks and visit history live in local
 storage (`hermes.plugin.chat-scrollbar.nav.v1`), so they survive restarts; the map panel (☰)
 lists bookmarked chats above the project tree.

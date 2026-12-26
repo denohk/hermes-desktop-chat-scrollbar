@@ -100,7 +100,8 @@ App 本身嘅捲動條手指，喺滑鼠未移去 scroller 之前係**透明**�
 - `Go back to the previous chat` / `Go forward to the next chat` —— 對應 ‹ › 掣
 - `Bookmark this chat (favourite)` —— 對應 ★ 掣
 
-整條工具列就係中間欄右下角一行：‹ › ★ ALL SHRINK，平均分佈、細細粒，尺寸跟 rail 一樣自適應。
+整條工具列就係中間欄右下角一行：‹ › ★ ALL SHRINK，平均分佈、尺寸夠大（100% 縮放時約 40px 高，跟 rail 同一個自適應比例）。
+收藏對話：撳 ★（會變紫色實心），個對話就會出現喺 ☰ 地圖最上面嘅「★ 已收藏嘅對話」；再撳一次取消。
 ALL/SHRINK 見佢顯示 `…` 時再撳一次即可中途停。收藏同瀏覽紀錄存喺本機 storage
 （`hermes.plugin.chat-scrollbar.nav.v1`），重開 app 都保留；☰ 地圖面板會將已收藏嘅對話放喺最上面。
 

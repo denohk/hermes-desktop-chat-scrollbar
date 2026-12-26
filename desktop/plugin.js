@@ -570,10 +570,10 @@ const STYLE_CSS = `
 .hcs-sess.hcs-sess--current{background:color-mix(in srgb,var(--theme-primary) 15%,transparent);color:var(--ui-base)}
 .hcs-sess-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hcs-sess-age{font-size:10px;color:var(--ui-text-tertiary);flex:none}
-.hcs-sidebtns{position:absolute;right:calc(15px*var(--hcs-k,1));bottom:calc(7px*var(--hcs-k,1));display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;justify-content:flex-end;gap:calc(3px*var(--hcs-k,1));pointer-events:none;z-index:5}
-.hcs-sidebtn{height:calc(20px*var(--hcs-k,1));min-width:calc(22px*var(--hcs-k,1));padding:0 calc(5px*var(--hcs-k,1));display:flex;align-items:center;justify-content:center;flex:none;pointer-events:auto;border:1px solid var(--ui-stroke-secondary);border-radius:5px;background:var(--ui-bg-elevated);color:var(--ui-text-secondary);cursor:pointer;font:inherit;font-size:calc(9px*var(--hcs-k,1));line-height:1;font-weight:600;letter-spacing:.04em;opacity:.62;z-index:5;transition:opacity .12s,color .12s}
-.hcs-sidebtn--icon{width:calc(20px*var(--hcs-k,1));min-width:calc(20px*var(--hcs-k,1));padding:0;font-size:calc(13px*var(--hcs-k,1));letter-spacing:0}
-.hcs-sidebtn[disabled]{opacity:.24;cursor:default}
+.hcs-sidebtns{position:absolute;right:calc(15px*var(--hcs-k,1));bottom:calc(9px*var(--hcs-k,1));display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;justify-content:flex-end;gap:calc(6px*var(--hcs-k,1));pointer-events:none;z-index:5}
+.hcs-sidebtn{height:calc(40px*var(--hcs-k,1));min-width:calc(34px*var(--hcs-k,1));padding:0 calc(9px*var(--hcs-k,1));display:flex;align-items:center;justify-content:center;flex:none;pointer-events:auto;border:1px solid var(--ui-stroke-secondary);border-radius:calc(9px*var(--hcs-k,1));background:var(--ui-bg-elevated);color:var(--ui-text-secondary);cursor:pointer;font:inherit;font-size:calc(15px*var(--hcs-k,1));line-height:1;font-weight:700;letter-spacing:.03em;opacity:.94;z-index:5;transition:opacity .12s,color .12s}
+.hcs-sidebtn--icon{width:calc(40px*var(--hcs-k,1));min-width:calc(40px*var(--hcs-k,1));padding:0;font-size:calc(24px*var(--hcs-k,1));line-height:1;letter-spacing:0}
+.hcs-sidebtn[disabled]{opacity:.26;cursor:default}
 .hcs-sidebtn[data-on="true"]{opacity:1;color:var(--theme-primary);border-color:color-mix(in srgb,var(--theme-primary) 55%,var(--ui-stroke-secondary))}
 .hcs-sidebtn:hover{opacity:1;color:var(--ui-base)}
 .hcs-sidebtn[data-busy="true"]{cursor:progress;color:var(--theme-primary);opacity:1}
