@@ -1,6 +1,6 @@
 {
   "name": "hermes-desktop-chat-scrollbar",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "private": true,
   "description": "Hermes Desktop plugin (Hermes Agent for Desktop): always-visible VS Code style scrollbars for the chat and for the middle Chats pane (projects + conversations), with per-project colour ticks, turn markers, hover previews, click-to-jump, a Projects & chats map and Show-all / Shrink buttons; sizes follow the pane and the app UI scale.",
   "license": "MIT",

@@ -374,6 +374,38 @@ const T = await import(pathToFileURL(work).href)
   check('findLoadMores: keeps Show more (N) and Load older', T.findLoadMores({ querySelectorAll: sel => (sel === 'button.portal-session-more' ? [less, more, older] : []) }).length === 2)
 }
 
+{
+  // bookmarks: visited history + favourites
+  const mem = new Map()
+  const ctx = { storage: { get: (k, d) => (mem.has(k) ? mem.get(k) : d), set: (k, v) => mem.set(k, JSON.parse(JSON.stringify(v))), remove: k => mem.delete(k) } }
+  let current = 's1'
+  const opened = []
+  const bm = T.createBookmarks(ctx, { currentId: () => current, open: id => { opened.push(id); current = id }, titleOf: id => `Chat ${id}` })
+  check('bookmarks: first visit recorded', bm.history().list.length === 1 && bm.history().list[0].id === 's1')
+  check('bookmarks: cannot go back yet', bm.canBack() === false && bm.back() === false)
+  current = 's2'; bm.sync()
+  current = 's3'; bm.sync()
+  current = 's3'; bm.sync()
+  check('bookmarks: repeat sync does not duplicate', bm.history().list.length === 3)
+  check('bookmarks: back moves to previous', bm.back() === true && opened[opened.length - 1] === 's2' && bm.canForward() === true)
+  check('bookmarks: forward returns', bm.forward() === true && opened[opened.length - 1] === 's3')
+  bm.back(); current = 's9'; bm.sync()
+  check('bookmarks: new chat after back truncates the forward branch', bm.history().list.length === 3 && bm.history().list[2].id === 's9' && bm.canForward() === false)
+  check('bookmarks: toggle favourite on', bm.toggleFavorite() === true && bm.isFavorite() === true && bm.favorites().s9.title === 'Chat s9')
+  check('bookmarks: favourites atom publishes', Object.keys(T.$favorites.get()).includes('s9'))
+  check('bookmarks: toggle favourite off', bm.toggleFavorite() === false && bm.isFavorite() === false)
+  // persistence round-trip
+  let fired = 0
+  const unsub = bm.subscribe(() => { fired++ })
+  bm.toggleFavorite()
+  unsub()
+  bm.toggleFavorite()
+  check('bookmarks: subscribe receives changes, unsubscribe stops them', fired === 1)
+  bm.toggleFavorite()
+  const bm2 = T.createBookmarks(ctx, { currentId: () => 's9', open: () => {}, titleOf: id => `Chat ${id}` })
+  check('bookmarks: favourites survive a reload', bm2.isFavorite('s9') === true)
+}
+
 // ── register() ────────────────────────────────────────────────────────────
 const storage = new Map()
 const ctx = {
@@ -387,7 +419,7 @@ const ctx = {
 const __registrations = []
 plugin.register(ctx)
 check('register: plugin id', plugin.id === 'chat-scrollbar')
-check('register: overlay + row anchor + six palette commands', __registrations.length === 8)
+check('register: overlay + row anchor + nine palette commands', __registrations.length === 11)
 const overlay = __registrations.find(c => c.area === 'chat.overlay')
 check('register: overlay contribution renders', typeof overlay?.render === 'function')
 const rowAnchor = __registrations.find(c => c.area === 'sessionRow.leading')

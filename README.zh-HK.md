@@ -32,6 +32,8 @@ App 本身嘅捲動條手指，喺滑鼠未移去 scroller 之前係**透明**�
 | 點擊 | 直接跳去該位置 | 直接跳去該位置 |
 | **ALL** 掣 | — | 展開所有專案＋載入**全部**頁數嘅對話，唔使再逐次撳「Show more」 |
 | **SHRINK** 掣 | — | 將所有專案收返埋，只剩標題（ALL 嘅反操作） |
+| **‹ ›** 掣 | — | 喺你行過嘅對話之間返上一個／去下一個（重開 app 都記得） |
+| **★** 掣 | — | 收藏（bookmark）而家呢個對話；已收藏嘅對話會列喺 ☰ 地圖最上面 |
 
 尺寸係**自動適應**：rail 闊度、手指、刻度同預覽卡都按 pane 本身大細 ＋ app 根字體比例
 （縮放／UI scale）計，所以同一個 build 喺 13 吋 laptop、4K 芒、窄嘅 tiled chat pane、
@@ -95,8 +97,12 @@ App 本身嘅捲動條手指，喺滑鼠未移去 scroller 之前係**透明**�
 - `Open the Projects & chats map`
 - `Show all chats in the Chats list` —— 中間欄 rail 底部嘅 ALL 掣
 - `Collapse all chats in the Chats list` —— 隔離嘅 SHRINK 掣
+- `Go back to the previous chat` / `Go forward to the next chat` —— 對應 ‹ › 掣
+- `Bookmark this chat (favourite)` —— 對應 ★ 掣
 
-兩個掣都喺中間欄右下角；見佢顯示 `…` 時再撳一次即可中途停。
+整條工具列就係中間欄右下角一行：‹ › ★ ALL SHRINK，平均分佈、細細粒，尺寸跟 rail 一樣自適應。
+ALL/SHRINK 見佢顯示 `…` 時再撳一次即可中途停。收藏同瀏覽紀錄存喺本機 storage
+（`hermes.plugin.chat-scrollbar.nav.v1`），重開 app 都保留；☰ 地圖面板會將已收藏嘅對話放喺最上面。
 
 對話欄開住嘅時候，app 自己嗰條淡色 timeline 刻度會隱藏（只留一條 rail，唔會兩條
 疊住）。開關設定會記住。

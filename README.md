@@ -33,6 +33,8 @@ This plugin puts a permanent rail on the right edge of both scrollers:
 | Click | jump straight to that point | jump straight to that point |
 | **ALL** button | — | expands every project and loads **every** page of chats — no more "Show more" paging |
 | **SHRINK** button | — | folds every project back to titles only (the reverse of ALL) |
+| **<  >** buttons | — | walk back / forward through the chats you have visited (history survives restarts) |
+| **\*** button | — | bookmark (favourite) the chat you are in; bookmarked chats appear at the top of the ☰ map |
 
 Sizing is **adaptive**: rail width, thumb, ticks and the preview card derive from the pane's
 own size and the app's root font scale (zoom / UI scale), so one build fits a 13" laptop,
@@ -102,8 +104,14 @@ colour per project, one tick per chat.
 - `Open the Projects & chats map`
 - `Show all chats in the Chats list` — the ALL button at the bottom of the middle pane rail
 - `Collapse all chats in the Chats list` — the SHRINK button beside it
+- `Go back to the previous chat` / `Go forward to the next chat` — the < and > buttons
+- `Bookmark this chat (favourite)` — the star button
 
-Both buttons are at the bottom-right of the middle pane; click again while they show `…` to stop early.
+The whole toolbar is one compact row at the bottom-right of the middle pane — back, forward,
+star, ALL, SHRINK — evenly spaced, sized with the same adaptive scale as the rails. Click
+ALL/SHRINK again while they show `…` to stop early. Bookmarks and visit history live in local
+storage (`hermes.plugin.chat-scrollbar.nav.v1`), so they survive restarts; the map panel (☰)
+lists bookmarked chats above the project tree.
 
 While the chat rail is on, the app's own faint timeline ticks are hidden (one rail, not
 two). The toggles persist per machine.

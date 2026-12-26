@@ -562,13 +562,19 @@ const STYLE_CSS = `
 .hcs-proj-dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--theme-primary)}
 .hcs-proj-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-base)}
 .hcs-proj-count{font-size:10.5px;color:var(--ui-text-tertiary)}
+.hcs-sess--fav,.hcs-sess-star{flex:none}
+.hcs-sess--fav{margin-left:0;width:calc(100% - 8px);color:var(--ui-base)}
+.hcs-sess--fav .hcs-sess-star{color:var(--theme-primary);font-size:11px}
 .hcs-sess{display:flex;align-items:center;gap:6px;width:calc(100% - 18px);margin-left:18px;padding:4px 6px;border:0;border-radius:6px;background:transparent;color:var(--ui-text-secondary);font:inherit;cursor:pointer;text-align:left}
 .hcs-sess:hover{background:var(--ui-bg-secondary);color:var(--ui-base)}
 .hcs-sess.hcs-sess--current{background:color-mix(in srgb,var(--theme-primary) 15%,transparent);color:var(--ui-base)}
 .hcs-sess-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hcs-sess-age{font-size:10px;color:var(--ui-text-tertiary);flex:none}
-.hcs-sidebtns{position:absolute;right:calc(19px*var(--hcs-k,1));bottom:calc(9px*var(--hcs-k,1));display:flex;flex-direction:column;align-items:flex-end;gap:calc(5px*var(--hcs-k,1));pointer-events:none;z-index:5}
-.hcs-sidebtn{height:calc(24px*var(--hcs-k,1));min-width:calc(30px*var(--hcs-k,1));padding:0 calc(6px*var(--hcs-k,1));display:flex;align-items:center;justify-content:center;pointer-events:auto;border:1px solid var(--ui-stroke-secondary);border-radius:7px;background:var(--ui-bg-elevated);color:var(--ui-text-secondary);cursor:pointer;font:inherit;font-size:calc(10px*var(--hcs-k,1));font-weight:600;letter-spacing:.06em;opacity:.72;z-index:5}
+.hcs-sidebtns{position:absolute;right:calc(15px*var(--hcs-k,1));bottom:calc(7px*var(--hcs-k,1));display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;justify-content:flex-end;gap:calc(3px*var(--hcs-k,1));pointer-events:none;z-index:5}
+.hcs-sidebtn{height:calc(20px*var(--hcs-k,1));min-width:calc(22px*var(--hcs-k,1));padding:0 calc(5px*var(--hcs-k,1));display:flex;align-items:center;justify-content:center;flex:none;pointer-events:auto;border:1px solid var(--ui-stroke-secondary);border-radius:5px;background:var(--ui-bg-elevated);color:var(--ui-text-secondary);cursor:pointer;font:inherit;font-size:calc(9px*var(--hcs-k,1));line-height:1;font-weight:600;letter-spacing:.04em;opacity:.62;z-index:5;transition:opacity .12s,color .12s}
+.hcs-sidebtn--icon{width:calc(20px*var(--hcs-k,1));min-width:calc(20px*var(--hcs-k,1));padding:0;font-size:calc(13px*var(--hcs-k,1));letter-spacing:0}
+.hcs-sidebtn[disabled]{opacity:.24;cursor:default}
+.hcs-sidebtn[data-on="true"]{opacity:1;color:var(--theme-primary);border-color:color-mix(in srgb,var(--theme-primary) 55%,var(--ui-stroke-secondary))}
 .hcs-sidebtn:hover{opacity:1;color:var(--ui-base)}
 .hcs-sidebtn[data-busy="true"]{cursor:progress;color:var(--theme-primary);opacity:1}
 .hcs-row-anchor{display:inline-block;width:0;height:0;flex:none;overflow:hidden;pointer-events:none}
@@ -964,6 +970,7 @@ export function createRail(options) {
 // ── Projects & Chats map ──────────────────────────────────────────────────
 
 function ChatMap({ t, currentId }) {
+  const favorites = useValue($favorites)
   const [rows, setRows] = React.useState(null)
   const [error, setError] = React.useState(null)
   const [openId, setOpenId] = React.useState(null)
@@ -1010,6 +1017,29 @@ function ChatMap({ t, currentId }) {
   }
 
   const body = []
+  const favRows = Object.entries(favorites || {}).sort((a, b) => (b[1].at || 0) - (a[1].at || 0))
+  if (favRows.length) {
+    body.push(
+      React.createElement('div', { className: 'hcs-map-head hcs-map-head--fav', key: 'fav-head' }, `★ ${t('fav.heading')}`)
+    )
+    for (const [id, info] of favRows) {
+      const current = Boolean(currentId) && (id === currentId || id.startsWith(currentId))
+      body.push(
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            key: `f:${id}`,
+            className: `hcs-sess hcs-sess--fav${current ? ' hcs-sess--current' : ''}`,
+            title: info.title || 'Chat',
+            onClick: () => openSession(id)
+          },
+          React.createElement('span', { className: 'hcs-sess-star', 'aria-hidden': 'true' }, '★'),
+          React.createElement('span', { className: 'hcs-sess-title' }, info.title || 'Chat')
+        )
+      )
+    }
+  }
   if (error) {
     body.push(React.createElement('div', { className: 'hcs-map-empty', key: 'err' }, t('map.error')))
   } else if (!rows) {
@@ -1184,7 +1214,175 @@ function Rail() {
 
 /** One rail per middle-pane list. Reconciles on a timer because the list is
  *  remounted by the app (project drill-in, section collapse, sort changes). */
-export function createSidebarRail(ctx, translate, showAll, shrink) {
+// ── bookmarks: visited-chat history + favourites ──────────────────────────
+
+const NAV_STORE_KEY = 'nav.v1'
+const NAV_HISTORY_MAX = 40
+
+/** Favourited chats, newest first. Shared so the map panel can re-render. */
+export const $favorites = atom({})
+
+export function titleForSession(id) {
+  try {
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      const ids = [id]
+      try {
+        const live = host.state?.focusedSessionId?.get?.()
+        if (live && live !== id) {
+          ids.push(live)
+        }
+      } catch {}
+      const anchors = Array.from(document.querySelectorAll('[data-hcs-row]'))
+      for (const want of ids) {
+        for (const el of anchors) {
+          const rowId = el.getAttribute('data-hcs-row') || ''
+          if (!rowId || !(rowId === want || rowId.startsWith(want) || want.startsWith(rowId))) {
+            continue
+          }
+          const row = typeof el.closest === 'function' ? el.closest('button') : null
+          const line = String((row && row.innerText) || el.textContent || '').split('\n').map(part => part.trim()).find(Boolean)
+          if (line) {
+            return line.slice(0, 90)
+          }
+        }
+      }
+      // The portal sidebar rows carry legacy ids, so the chat header is the
+      // reliable title while a chat is open.
+      for (const sel of ['header', '[data-slot="chat-header"]']) {
+        const el = document.querySelector(sel)
+        const line = String((el && el.innerText) || '').split('\n').map(part => part.trim()).find(Boolean)
+        if (line && line.length < 90 && line !== 'Hermes' && line !== 'Chats') {
+          return line
+        }
+      }
+    }
+  } catch {
+    // no DOM (tests) — fall through
+  }
+  return 'Chat'
+}
+
+export function createBookmarks(ctx, deps = {}) {
+  let store = { history: [], index: -1, favorites: {} }
+  try {
+    const saved = ctx?.storage?.get?.(NAV_STORE_KEY, null)
+    if (saved && Array.isArray(saved.history)) {
+      store = { history: saved.history, index: Number.isInteger(saved.index) ? saved.index : saved.history.length - 1, favorites: saved.favorites || {} }
+    }
+  } catch {
+    // a broken store must not stop the buttons
+  }
+  const listeners = new Set()
+  const currentId = () => {
+    if (typeof deps.currentId === 'function') {
+      return deps.currentId()
+    }
+    try {
+      return host.state?.focusedStoredSessionId?.get?.() || ''
+    } catch {
+      return ''
+    }
+  }
+  const open = deps.open || (id => host.openSession(id))
+  const titleOf = deps.titleOf || titleForSession
+  const save = () => {
+    try {
+      ctx?.storage?.set?.(NAV_STORE_KEY, store)
+    } catch {}
+  }
+  const notify = () => {
+    for (const fn of listeners) {
+      try {
+        fn()
+      } catch {}
+    }
+  }
+  const publish = () => {
+    try {
+      $favorites.set({ ...store.favorites })
+    } catch {}
+    notify()
+  }
+
+  const sync = () => {
+    const id = currentId()
+    const top = store.history[store.index]
+    if (id && top && top.id === id) {
+      if (top.title === 'Chat') {
+        const better = titleOf(id)
+        if (better && better !== 'Chat') {
+          top.title = better
+          save()
+          notify()
+        }
+      }
+      return
+    }
+    if (!id) {
+      return
+    }
+    const cut = store.history.slice(0, store.index + 1)
+    cut.push({ id, title: titleOf(id) })
+    while (cut.length > NAV_HISTORY_MAX) {
+      cut.shift()
+    }
+    store.history = cut
+    store.index = cut.length - 1
+    save()
+    notify()
+  }
+
+  const go = delta => {
+    const next = store.index + delta
+    if (next < 0 || next >= store.history.length) {
+      return false
+    }
+    store.index = next
+    save()
+    notify()
+    try {
+      void Promise.resolve(open(store.history[next].id))
+    } catch {}
+    return true
+  }
+
+  const toggleFavorite = id => {
+    const target = id || currentId()
+    if (!target) {
+      return false
+    }
+    const favs = { ...store.favorites }
+    if (favs[target]) {
+      delete favs[target]
+    } else {
+      favs[target] = { title: titleOf(target), at: Date.now() }
+    }
+    store.favorites = favs
+    save()
+    publish()
+    return Boolean(favs[target])
+  }
+
+  sync()
+
+  return {
+    sync,
+    back: () => go(-1),
+    forward: () => go(1),
+    toggleFavorite,
+    canBack: () => store.index > 0,
+    canForward: () => store.index >= 0 && store.index < store.history.length - 1,
+    isFavorite: id => Boolean(store.favorites[id || currentId()]),
+    favorites: () => ({ ...store.favorites }),
+    history: () => ({ list: store.history.slice(), index: store.index }),
+    subscribe: fn => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    }
+  }
+}
+
+export function createSidebarRail(ctx, translate, showAll, shrink, bookmarks) {
   if (typeof document === 'undefined' || typeof window === 'undefined') {
     return { start: () => () => {} }
   }
@@ -1196,6 +1394,7 @@ export function createSidebarRail(ctx, translate, showAll, shrink) {
     }
     showAll?.stop?.()
     shrink?.stop?.()
+    mounted.unsubNav?.()
     mounted.rail.destroy()
     mounted.container.remove()
     if (mounted.prevPosition !== null) {
@@ -1243,6 +1442,16 @@ export function createSidebarRail(ctx, translate, showAll, shrink) {
     })
     const actions = document.createElement('div')
     actions.className = 'hcs-sidebtns'
+    // The list parent can be taller than the visible scroller (footer rows sit
+    // under it), so pin the button row to the scroller's own bottom edge.
+    const placeActions = () => {
+      try {
+        const c = container.getBoundingClientRect()
+        const r = scroller.getBoundingClientRect()
+        const gap = Math.max(0, Math.round(c.bottom - r.bottom))
+        actions.style.bottom = `${gap + 7}px`
+      } catch {}
+    }
     const makeAction = (idle, tipKey, controller) => {
       const btn = document.createElement('button')
       btn.type = 'button'
@@ -1274,10 +1483,44 @@ export function createSidebarRail(ctx, translate, showAll, shrink) {
       actions.appendChild(btn)
       return btn
     }
+    const navBtn = (glyph, tipKey, onClick) => {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'hcs-sidebtn hcs-sidebtn--icon'
+      btn.textContent = glyph
+      btn.title = translate(tipKey)
+      btn.setAttribute('aria-label', translate(tipKey))
+      btn.addEventListener('click', onClick)
+      actions.appendChild(btn)
+      return btn
+    }
+    let unsubNav = null
+    if (bookmarks) {
+      const backBtn = navBtn('‹', 'nav.back', () => bookmarks.back())
+      const fwdBtn = navBtn('›', 'nav.forward', () => bookmarks.forward())
+      const favBtn = navBtn('☆', 'nav.fav', () => bookmarks.toggleFavorite())
+      backBtn.dataset.role = 'back'
+      fwdBtn.dataset.role = 'forward'
+      favBtn.dataset.role = 'fav'
+      const paintNav = () => {
+        if (!favBtn.isConnected) {
+          return
+        }
+        backBtn.disabled = !bookmarks.canBack()
+        fwdBtn.disabled = !bookmarks.canForward()
+        const on = bookmarks.isFavorite()
+        favBtn.textContent = on ? '★' : '☆'
+        favBtn.dataset.on = on ? 'true' : 'false'
+        favBtn.title = translate(on ? 'nav.fav.off' : 'nav.fav')
+      }
+      paintNav()
+      unsubNav = bookmarks.subscribe(paintNav)
+    }
     makeAction('ALL', 'showall.tip', showAll)
     makeAction('SHRINK', 'shrink.tip', shrink)
     container.appendChild(actions)
-    mounted = { scroller, container, rail, parent, prevPosition }
+    placeActions()
+    mounted = { scroller, container, rail, parent, prevPosition, unsubNav, placeActions }
   }
 
   const reconcile = () => {
@@ -1294,6 +1537,7 @@ export function createSidebarRail(ctx, translate, showAll, shrink) {
       }
       if (mounted && mounted.scroller === scroller && mounted.container.isConnected) {
         mounted.rail.relayout()
+        mounted.placeActions?.()
         return
       }
       teardown()
@@ -1335,7 +1579,12 @@ const BUNDLES = {
     'role.project': 'Project',
     'role.session': 'Chat',
     'showall.tip': 'Show every chat — click again to stop',
-    'shrink.tip': 'Fold every chat back to titles'
+    'shrink.tip': 'Fold every chat back to titles',
+    'nav.back': 'Back to the previous chat',
+    'nav.forward': 'Forward to the next chat',
+    'nav.fav': 'Bookmark this chat',
+    'nav.fav.off': 'Remove bookmark',
+    'fav.heading': 'Bookmarked chats'
   },
   zh: {
     'map.open': '项目与对话地图',
@@ -1354,7 +1603,12 @@ const BUNDLES = {
     'role.project': '项目',
     'role.session': '对话',
     'showall.tip': '显示全部对话 —— 再按一次停',
-    'shrink.tip': '收起全部对话，只剩标题'
+    'shrink.tip': '收起全部对话，只剩标题',
+    'nav.back': '回到上一个对话',
+    'nav.forward': '前往下一个对话',
+    'nav.fav': '收藏此对话',
+    'nav.fav.off': '取消收藏',
+    'fav.heading': '已收藏的对话'
   },
   'zh-hant': {
     'map.open': '專案與對話地圖',
@@ -1373,7 +1627,12 @@ const BUNDLES = {
     'role.project': '專案',
     'role.session': '對話',
     'showall.tip': '顯示全部對話 —— 再按一次停',
-    'shrink.tip': '收起全部對話，只剩標題'
+    'shrink.tip': '收起全部對話，只剩標題',
+    'nav.back': '返去上一個對話',
+    'nav.forward': '去下一個對話',
+    'nav.fav': '收藏呢個對話',
+    'nav.fav.off': '取消收藏',
+    'fav.heading': '已收藏嘅對話'
   },
   ja: {
     'map.open': 'プロジェクトとチャットのマップ',
@@ -1392,7 +1651,12 @@ const BUNDLES = {
     'role.project': 'プロジェクト',
     'role.session': 'チャット',
     'showall.tip': 'すべてのチャットを表示 — もう一度押すと停止',
-    'shrink.tip': 'すべてのチャットを畳んでタイトルだけにする'
+    'shrink.tip': 'すべてのチャットを畳んでタイトルだけにする',
+    'nav.back': '前のチャットへ戻る',
+    'nav.forward': '次のチャットへ進む',
+    'nav.fav': 'このチャットをブックマーク',
+    'nav.fav.off': 'ブックマークを解除',
+    'fav.heading': 'ブックマークしたチャット'
   },
   es: {
     'map.open': 'Mapa de proyectos y chats',
@@ -1411,7 +1675,12 @@ const BUNDLES = {
     'role.project': 'Proyecto',
     'role.session': 'Chat',
     'showall.tip': 'Mostrar todos los chats — pulsa otra vez para parar',
-    'shrink.tip': 'Plegar todos los chats a solo los títulos'
+    'shrink.tip': 'Plegar todos los chats a solo los títulos',
+    'nav.back': 'Volver al chat anterior',
+    'nav.forward': 'Ir al siguiente chat',
+    'nav.fav': 'Marcar este chat',
+    'nav.fav.off': 'Quitar marcador',
+    'fav.heading': 'Chats marcados'
   },
   fr: {
     'map.open': 'Carte des projets et chats',
@@ -1430,7 +1699,12 @@ const BUNDLES = {
     'role.project': 'Projet',
     'role.session': 'Chat',
     'showall.tip': 'Afficher tous les chats — recliquer pour arrêter',
-    'shrink.tip': 'Replier tous les chats aux titres seuls'
+    'shrink.tip': 'Replier tous les chats aux titres seuls',
+    'nav.back': 'Revenir au chat précédent',
+    'nav.forward': 'Aller au chat suivant',
+    'nav.fav': 'Marquer ce chat',
+    'nav.fav.off': 'Retirer le marqueur',
+    'fav.heading': 'Chats marqués'
   },
   de: {
     'map.open': 'Karte der Projekte und Chats',
@@ -1449,7 +1723,12 @@ const BUNDLES = {
     'role.project': 'Projekt',
     'role.session': 'Chat',
     'showall.tip': 'Alle Chats anzeigen — erneut klicken zum Stoppen',
-    'shrink.tip': 'Alle Chats auf die Titel zuklappen'
+    'shrink.tip': 'Alle Chats auf die Titel zuklappen',
+    'nav.back': 'Zum vorherigen Chat zurück',
+    'nav.forward': 'Zum nächsten Chat',
+    'nav.fav': 'Diesen Chat merken',
+    'nav.fav.off': 'Lesezeichen entfernen',
+    'fav.heading': 'Gemerkte Chats'
   }
 }
 
@@ -1602,6 +1881,48 @@ export default {
 
     const showAll = createShowAll()
     const shrink = createShrink()
+    const bookmarks = createBookmarks(ctx)
+    ctx.register({
+      id: 'nav-back',
+      area: PALETTE_AREA,
+      data: {
+        id: 'chat-scrollbar.back',
+        label: 'Go back to the previous chat',
+        keywords: ['back', 'history', 'previous', 'chat'],
+        run: () => bookmarks.back()
+      }
+    })
+    ctx.register({
+      id: 'nav-forward',
+      area: PALETTE_AREA,
+      data: {
+        id: 'chat-scrollbar.forward',
+        label: 'Go forward to the next chat',
+        keywords: ['forward', 'history', 'next', 'chat'],
+        run: () => bookmarks.forward()
+      }
+    })
+    ctx.register({
+      id: 'nav-fav',
+      area: PALETTE_AREA,
+      data: {
+        id: 'chat-scrollbar.fav',
+        label: 'Bookmark this chat (favourite)',
+        keywords: ['bookmark', 'favourite', 'favorite', 'star', 'chat'],
+        run: () => bookmarks.toggleFavorite()
+      }
+    })
+    try {
+      const sessionAtom = host.state?.focusedStoredSessionId
+      if (sessionAtom && typeof sessionAtom.subscribe === 'function') {
+        const stopWatch = sessionAtom.subscribe(() => bookmarks.sync())
+        if (typeof ctx.onDispose === 'function') {
+          ctx.onDispose(stopWatch)
+        }
+      }
+    } catch {
+      // no session atom: the buttons still work, history just stays empty
+    }
     ctx.register({
       id: 'show-all',
       area: PALETTE_AREA,
@@ -1625,7 +1946,7 @@ export default {
 
     // Middle-pane rail manager: lifetime tied to the plugin, not to a render.
     try {
-      const manager = createSidebarRail(ctx, translate, showAll, shrink)
+      const manager = createSidebarRail(ctx, translate, showAll, shrink, bookmarks)
       const stop = manager.start()
       if (typeof ctx.onDispose === 'function') {
         ctx.onDispose(stop)
