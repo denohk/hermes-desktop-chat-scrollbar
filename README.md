@@ -28,10 +28,11 @@ This plugin puts a permanent rail on the right edge of both scrollers:
 | | Chat rail | Chats list rail |
 | --- | --- | --- |
 | Thumb | always visible, drag, click, arrow keys | same |
-| Ticks | one per turn: you (accent), Hermes (grey), system (faint), error (red) | one per **project** (its own colour) + one per **chat** (current chat lit in the accent) |
+| Ticks | one per turn: your question (accent), Hermes' answer (grey), system (faint), error (red) | one per **project** (its own colour) + one per **chat** (current chat lit in the accent) |
 | Hover | preview of the message nearest the pointer | preview of the project / chat nearest the pointer |
 | Click | jump straight to that point | jump straight to that point |
 | **ALL** button | — | expands every project and loads **every** page of chats — no more "Show more" paging |
+| **SHRINK** button | — | folds every project back to titles only (the reverse of ALL) |
 
 Sizing is **adaptive**: rail width, thumb, ticks and the preview card derive from the pane's
 own size and the app's root font scale (zoom / UI scale), so one build fits a 13" laptop,
@@ -99,11 +100,20 @@ colour per project, one tick per chat.
 - `Chats list scrollbar rail: on / off`
 - `Scrollbar markers on / off`
 - `Open the Projects & chats map`
-- `Show all chats in the Chats list` — the same job as the ALL button at the bottom of the
-  middle pane rail (click it again, or the command again, to stop early)
+- `Show all chats in the Chats list` — the ALL button at the bottom of the middle pane rail
+- `Collapse all chats in the Chats list` — the SHRINK button beside it
+
+Both buttons are at the bottom-right of the middle pane; click again while they show `…` to stop early.
 
 While the chat rail is on, the app's own faint timeline ticks are hidden (one rail, not
 two). The toggles persist per machine.
+
+## Chat rail ticks
+
+Each loaded turn gets a tick: accent for what you asked, grey for what Hermes answered, red
+for an error card. Hermes Desktop renders the transcript in pages, so the ticks cover the
+turns currently loaded — scrolling up (or *Show earlier messages*) loads older turns and the
+rail refills its ticks to match.
 
 ## What it touches
 

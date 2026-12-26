@@ -567,13 +567,95 @@ const STYLE_CSS = `
 .hcs-sess.hcs-sess--current{background:color-mix(in srgb,var(--theme-primary) 15%,transparent);color:var(--ui-base)}
 .hcs-sess-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hcs-sess-age{font-size:10px;color:var(--ui-text-tertiary);flex:none}
-.hcs-sidebtn{position:absolute;right:calc(19px*var(--hcs-k,1));bottom:calc(9px*var(--hcs-k,1));height:calc(24px*var(--hcs-k,1));min-width:calc(30px*var(--hcs-k,1));padding:0 calc(6px*var(--hcs-k,1));display:flex;align-items:center;justify-content:center;pointer-events:auto;border:1px solid var(--ui-stroke-secondary);border-radius:7px;background:var(--ui-bg-elevated);color:var(--ui-text-secondary);cursor:pointer;font:inherit;font-size:calc(10px*var(--hcs-k,1));font-weight:600;letter-spacing:.06em;opacity:.72;z-index:5}
+.hcs-sidebtns{position:absolute;right:calc(19px*var(--hcs-k,1));bottom:calc(9px*var(--hcs-k,1));display:flex;flex-direction:column;align-items:flex-end;gap:calc(5px*var(--hcs-k,1));pointer-events:none;z-index:5}
+.hcs-sidebtn{height:calc(24px*var(--hcs-k,1));min-width:calc(30px*var(--hcs-k,1));padding:0 calc(6px*var(--hcs-k,1));display:flex;align-items:center;justify-content:center;pointer-events:auto;border:1px solid var(--ui-stroke-secondary);border-radius:7px;background:var(--ui-bg-elevated);color:var(--ui-text-secondary);cursor:pointer;font:inherit;font-size:calc(10px*var(--hcs-k,1));font-weight:600;letter-spacing:.06em;opacity:.72;z-index:5}
 .hcs-sidebtn:hover{opacity:1;color:var(--ui-base)}
 .hcs-sidebtn[data-busy="true"]{cursor:progress;color:var(--theme-primary);opacity:1}
 .hcs-row-anchor{display:inline-block;width:0;height:0;flex:none;overflow:hidden;pointer-events:none}
 [data-hcs-scroller]::-webkit-scrollbar{width:0 !important;height:0 !important}
 [data-hcs-rail-active] .thread-timeline-ticks{display:none !important}
 `
+
+/** Drives the app's own fold controls: clicks every open project row until
+ *  the list is back to titles only. */
+export function nextShrinkStep(root, skip) {
+  if (!root || typeof root.querySelectorAll !== 'function') {
+    return null
+  }
+  const open = root.querySelectorAll(
+    '.portal-project-row[aria-expanded="true"], [data-sessions-project] button[aria-expanded="true"]'
+  )
+  for (const el of open) {
+    const sig = `fold:${String(el.textContent || '').trim().slice(0, 48)}`
+    if (!(skip && skip.has(sig))) {
+      return { el, sig }
+    }
+  }
+  return null
+}
+
+export function createShrink(options = {}) {
+  const settleMs = options.settleMs || 900
+  const maxSteps = options.maxSteps || 200
+  const getRoot =
+    options.root ||
+    (() => (typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function' ? document : null))
+  let running = false
+  let stopped = false
+
+  const run = async (onState) => {
+    if (running) {
+      stopped = true
+      return { steps: 0, stopped: true }
+    }
+    running = true
+    stopped = false
+    const skip = new Set()
+    let steps = 0
+    try {
+      onState?.(true)
+      while (!stopped && steps < maxSteps) {
+        const scope = getRoot()
+        if (!scope) {
+          break
+        }
+        const step = nextShrinkStep(scope, skip)
+        if (!step) {
+          break
+        }
+        try {
+          step.el.click()
+        } catch {
+          skip.add(step.sig)
+          continue
+        }
+        steps++
+        let changed = false
+        const t0 = Date.now()
+        while (Date.now() - t0 < settleMs) {
+          await sleep(90)
+          if (stopped) {
+            break
+          }
+          const now = nextShrinkStep(getRoot() || scope, skip)
+          if (!now || now.sig !== step.sig) {
+            changed = true
+            break
+          }
+        }
+        if (!changed) {
+          skip.add(step.sig)
+        }
+      }
+    } finally {
+      running = false
+      onState?.(false)
+    }
+    return { steps, stopped }
+  }
+
+  return { run, isRunning: () => running, stop: () => { stopped = true } }
+}
 
 // ── the rail engine (shared by the chat rail and the middle-pane rail) ─────
 
@@ -1024,33 +1106,58 @@ function Rail() {
 
   React.useEffect(() => {
     const root = rootRef.current
-    if (!root || typeof document === 'undefined') {
+    if (!root || typeof document === 'undefined' || !settings.enabled) {
       return undefined
     }
-    if (!settings.enabled) {
-      return undefined
-    }
-    const surface = typeof root.closest === 'function' ? root.closest('[data-chat-surface]') : null
-    const scroller = findScroller(surface, chat.height || 400)
-    if (!scroller) {
-      return undefined
-    }
-    const rail = createRail({
-      doc: root.ownerDocument || document,
-      container: root,
-      scroller,
-      t,
-      getMarks: settings.markers ? target => collectMarks(target) : () => []
-    })
-    scroller.setAttribute('data-hcs-scroller', '')
-    if (settings.hideCoreTimeline) {
-      surface?.setAttribute('data-hcs-rail-active', '')
+    // A chat switch empties the transcript for a frame or two: never give up
+    // on the first miss, re-probe until the scroller is there (or the chat
+    // geometry changes and this effect runs again).
+    let rail = null
+    let scroller = null
+    let timer = 0
+    let tries = 0
+
+    const detach = () => {
+      if (rail) {
+        rail.destroy()
+        rail = null
+      }
+      if (scroller) {
+        scroller.removeAttribute('data-hcs-scroller')
+        scroller = null
+      }
+      root.closest?.('[data-chat-surface]')?.removeAttribute('data-hcs-rail-active')
     }
 
+    const attach = () => {
+      timer = 0
+      const surface = typeof root.closest === 'function' ? root.closest('[data-chat-surface]') : null
+      const found = findScroller(surface, chat.height || 400)
+      if (!found) {
+        if (tries++ < 60) {
+          timer = window.setTimeout(attach, 250)
+        }
+        return
+      }
+      scroller = found
+      rail = createRail({
+        doc: root.ownerDocument || document,
+        container: root,
+        scroller,
+        t,
+        getMarks: settings.markers ? target => collectMarks(target) : () => []
+      })
+      scroller.setAttribute('data-hcs-scroller', '')
+      if (settings.hideCoreTimeline) {
+        surface?.setAttribute('data-hcs-rail-active', '')
+      }
+    }
+
+    attach()
+
     return () => {
-      rail.destroy()
-      scroller.removeAttribute('data-hcs-scroller')
-      surface?.removeAttribute('data-hcs-rail-active')
+      if (timer) window.clearTimeout(timer)
+      detach()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat.width, chat.height, settings.enabled, settings.markers, settings.hideCoreTimeline])
@@ -1077,7 +1184,7 @@ function Rail() {
 
 /** One rail per middle-pane list. Reconciles on a timer because the list is
  *  remounted by the app (project drill-in, section collapse, sort changes). */
-export function createSidebarRail(ctx, translate, showAll) {
+export function createSidebarRail(ctx, translate, showAll, shrink) {
   if (typeof document === 'undefined' || typeof window === 'undefined') {
     return { start: () => () => {} }
   }
@@ -1088,6 +1195,7 @@ export function createSidebarRail(ctx, translate, showAll) {
       return
     }
     showAll?.stop?.()
+    shrink?.stop?.()
     mounted.rail.destroy()
     mounted.container.remove()
     if (mounted.prevPosition !== null) {
@@ -1133,34 +1241,42 @@ export function createSidebarRail(ctx, translate, showAll) {
         return firstLine((row || mark.el)?.innerText || mark.el?.textContent || '', 110)
       }
     })
-    const btn = document.createElement('button')
-    btn.type = 'button'
-    btn.className = 'hcs-sidebtn'
-    btn.textContent = 'ALL'
-    btn.title = translate('showall.tip')
-    btn.setAttribute('aria-label', translate('showall.tip'))
-    btn.addEventListener('click', () => {
-      if (!showAll) {
-        return
-      }
-      if (showAll.isRunning()) {
-        showAll.stop()
-        return
-      }
-      void showAll.run(busy => {
-        if (!btn.isConnected) {
+    const actions = document.createElement('div')
+    actions.className = 'hcs-sidebtns'
+    const makeAction = (idle, tipKey, controller) => {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'hcs-sidebtn'
+      btn.textContent = idle
+      btn.title = translate(tipKey)
+      btn.setAttribute('aria-label', translate(tipKey))
+      btn.addEventListener('click', () => {
+        if (!controller) {
           return
         }
-        if (busy) {
-          btn.dataset.busy = 'true'
-          btn.textContent = '…'
-        } else {
-          delete btn.dataset.busy
-          btn.textContent = 'ALL'
+        if (controller.isRunning()) {
+          controller.stop()
+          return
         }
+        void controller.run(busy => {
+          if (!btn.isConnected) {
+            return
+          }
+          if (busy) {
+            btn.dataset.busy = 'true'
+            btn.textContent = '…'
+          } else {
+            delete btn.dataset.busy
+            btn.textContent = idle
+          }
+        })
       })
-    })
-    container.appendChild(btn)
+      actions.appendChild(btn)
+      return btn
+    }
+    makeAction('ALL', 'showall.tip', showAll)
+    makeAction('SHRINK', 'shrink.tip', shrink)
+    container.appendChild(actions)
     mounted = { scroller, container, rail, parent, prevPosition }
   }
 
@@ -1218,7 +1334,8 @@ const BUNDLES = {
     'role.error': 'Error',
     'role.project': 'Project',
     'role.session': 'Chat',
-    'showall.tip': 'Show every chat — click again to stop'
+    'showall.tip': 'Show every chat — click again to stop',
+    'shrink.tip': 'Fold every chat back to titles'
   },
   zh: {
     'map.open': '项目与对话地图',
@@ -1236,7 +1353,8 @@ const BUNDLES = {
     'role.error': '错误',
     'role.project': '项目',
     'role.session': '对话',
-    'showall.tip': '显示全部对话 —— 再按一次停'
+    'showall.tip': '显示全部对话 —— 再按一次停',
+    'shrink.tip': '收起全部对话，只剩标题'
   },
   'zh-hant': {
     'map.open': '專案與對話地圖',
@@ -1254,7 +1372,8 @@ const BUNDLES = {
     'role.error': '錯誤',
     'role.project': '專案',
     'role.session': '對話',
-    'showall.tip': '顯示全部對話 —— 再按一次停'
+    'showall.tip': '顯示全部對話 —— 再按一次停',
+    'shrink.tip': '收起全部對話，只剩標題'
   },
   ja: {
     'map.open': 'プロジェクトとチャットのマップ',
@@ -1272,7 +1391,8 @@ const BUNDLES = {
     'role.error': 'エラー',
     'role.project': 'プロジェクト',
     'role.session': 'チャット',
-    'showall.tip': 'すべてのチャットを表示 — もう一度押すと停止'
+    'showall.tip': 'すべてのチャットを表示 — もう一度押すと停止',
+    'shrink.tip': 'すべてのチャットを畳んでタイトルだけにする'
   },
   es: {
     'map.open': 'Mapa de proyectos y chats',
@@ -1290,7 +1410,8 @@ const BUNDLES = {
     'role.error': 'Error',
     'role.project': 'Proyecto',
     'role.session': 'Chat',
-    'showall.tip': 'Mostrar todos los chats — pulsa otra vez para parar'
+    'showall.tip': 'Mostrar todos los chats — pulsa otra vez para parar',
+    'shrink.tip': 'Plegar todos los chats a solo los títulos'
   },
   fr: {
     'map.open': 'Carte des projets et chats',
@@ -1308,7 +1429,8 @@ const BUNDLES = {
     'role.error': 'Erreur',
     'role.project': 'Projet',
     'role.session': 'Chat',
-    'showall.tip': 'Afficher tous les chats — recliquer pour arrêter'
+    'showall.tip': 'Afficher tous les chats — recliquer pour arrêter',
+    'shrink.tip': 'Replier tous les chats aux titres seuls'
   },
   de: {
     'map.open': 'Karte der Projekte und Chats',
@@ -1326,7 +1448,8 @@ const BUNDLES = {
     'role.error': 'Fehler',
     'role.project': 'Projekt',
     'role.session': 'Chat',
-    'showall.tip': 'Alle Chats anzeigen — erneut klicken zum Stoppen'
+    'showall.tip': 'Alle Chats anzeigen — erneut klicken zum Stoppen',
+    'shrink.tip': 'Alle Chats auf die Titel zuklappen'
   }
 }
 
@@ -1466,6 +1589,7 @@ export default {
     })
 
     const showAll = createShowAll()
+    const shrink = createShrink()
     ctx.register({
       id: 'show-all',
       area: PALETTE_AREA,
@@ -1476,10 +1600,20 @@ export default {
         run: () => void showAll.run()
       }
     })
+    ctx.register({
+      id: 'shrink-all',
+      area: PALETTE_AREA,
+      data: {
+        id: 'chat-scrollbar.shrink',
+        label: 'Collapse all chats in the Chats list',
+        keywords: ['shrink', 'collapse', 'chats', 'fold', 'sidebar'],
+        run: () => void shrink.run()
+      }
+    })
 
     // Middle-pane rail manager: lifetime tied to the plugin, not to a render.
     try {
-      const manager = createSidebarRail(ctx, translate, showAll)
+      const manager = createSidebarRail(ctx, translate, showAll, shrink)
       const stop = manager.start()
       if (typeof ctx.onDispose === 'function') {
         ctx.onDispose(stop)

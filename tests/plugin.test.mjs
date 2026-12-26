@@ -329,6 +329,30 @@ const T = await import(pathToFileURL(work).href)
   check('showAll: rows grew to all loaded chats', rows.length === 8)
 }
 
+{
+  // shrink: fold every open project row back to titles
+  const openRow = (text) => ({
+    textContent: text,
+    getAttribute: name => (name === 'aria-expanded' ? 'true' : null),
+    click() { this.clicked = (this.clicked || 0) + 1 }
+  })
+  const rows = [openRow('Hermes USB 114'), openRow('Six 11')]
+  const scroller = {
+    querySelectorAll: sel => (sel.startsWith('.portal-project-row[aria-expanded') ? rows.filter(r => !r.folded) : [])
+  }
+  const step = T.nextShrinkStep(scroller)
+  check('nextShrinkStep: first open project', step.el === rows[0] && step.sig.startsWith('fold:'))
+  check('nextShrinkStep: skip list suppresses a no-op fold', T.nextShrinkStep(scroller, new Set([step.sig]))?.el === rows[1])
+  // loop: each click folds one row
+  const live = rows.map(r => ({ textContent: r.textContent, getAttribute: r.getAttribute, folded: false, click() { this.folded = true } }))
+  const scope = { querySelectorAll: sel => (sel.startsWith('.portal-project-row[aria-expanded') ? live.filter(r => !r.folded) : []) }
+  const shrink = T.createShrink({ root: () => scope, settleMs: 200 })
+  const states = []
+  const result = await shrink.run(busy => states.push(busy))
+  check('shrink: folds every open project', result.steps === 2 && live.every(r => r.folded))
+  check('shrink: busy state toggled', states[0] === true && states[states.length - 1] === false)
+}
+
 // ── register() ────────────────────────────────────────────────────────────
 const storage = new Map()
 const ctx = {
@@ -342,7 +366,7 @@ const ctx = {
 const __registrations = []
 plugin.register(ctx)
 check('register: plugin id', plugin.id === 'chat-scrollbar')
-check('register: overlay + row anchor + five palette commands', __registrations.length === 7)
+check('register: overlay + row anchor + six palette commands', __registrations.length === 8)
 const overlay = __registrations.find(c => c.area === 'chat.overlay')
 check('register: overlay contribution renders', typeof overlay?.render === 'function')
 const rowAnchor = __registrations.find(c => c.area === 'sessionRow.leading')

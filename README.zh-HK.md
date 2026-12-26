@@ -27,10 +27,11 @@ App 本身嘅捲動條手指，喺滑鼠未移去 scroller 之前係**透明**�
 | | 對話欄 | Chats 清單欄 |
 | --- | --- | --- |
 | 手指 | 永遠見到、可拖、可點、可用方向鍵 | 一樣 |
-| 刻度 | 每段對話：你（主題色）、Hermes（灰）、系統（淡灰）、錯誤（紅） | 每個**專案**一隻色、每個**對話**一個刻度（當前對話亮起） |
+| 刻度 | 每段對話：你問（主題色）、Hermes 答（灰）、系統（淡灰）、錯誤（紅） | 每個**專案**一隻色、每個**對話**一個刻度（當前對話亮起） |
 | 懸停 | 預覽最接近指標嘅訊息 | 預覽最接近指標嘅專案／對話 |
 | 點擊 | 直接跳去該位置 | 直接跳去該位置 |
 | **ALL** 掣 | — | 展開所有專案＋載入**全部**頁數嘅對話，唔使再逐次撳「Show more」 |
+| **SHRINK** 掣 | — | 將所有專案收返埋，只剩標題（ALL 嘅反操作） |
 
 尺寸係**自動適應**：rail 闊度、手指、刻度同預覽卡都按 pane 本身大細 ＋ app 根字體比例
 （縮放／UI scale）計，所以同一個 build 喺 13 吋 laptop、4K 芒、窄嘅 tiled chat pane、
@@ -92,10 +93,19 @@ App 本身嘅捲動條手指，喺滑鼠未移去 scroller 之前係**透明**�
 - `Chats list scrollbar rail: on / off`
 - `Scrollbar markers on / off`
 - `Open the Projects & chats map`
-- `Show all chats in the Chats list` —— 中間欄 rail 底部嘅 ALL 掣一樣（再撳一次即停）
+- `Show all chats in the Chats list` —— 中間欄 rail 底部嘅 ALL 掣
+- `Collapse all chats in the Chats list` —— 隔離嘅 SHRINK 掣
+
+兩個掣都喺中間欄右下角；見佢顯示 `…` 時再撳一次即可中途停。
 
 對話欄開住嘅時候，app 自己嗰條淡色 timeline 刻度會隱藏（只留一條 rail，唔會兩條
 疊住）。開關設定會記住。
+
+## 右邊對話欄嘅刻度
+
+每個已載入嘅對話段都有一條橫線：你問嘅用主題藍色、Hermes 答嘅用灰色、錯誤卡用紅色。
+Hermes Desktop 係分頁載入對話，所以刻度覆蓋「而家已載入」嗰啲段——向上捲（或撳
+「Show earlier messages」）載入舊對話之後，rail 會自動補返刻度。
 
 ## 改動咩
 
