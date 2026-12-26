@@ -112,6 +112,19 @@ export function contentFrac(topInContent, scrollH) {
   return clamp01(topInContent / Math.max(1, scrollH))
 }
 
+/** Size factor for one rail: the pane's own size (so a 4K monitor, a small
+ *  laptop or a narrow tiled pane each get a rail that fits) times the app's
+ *  root font scale (browser zoom / UI scale). Multi-monitor: DPR changes land
+ *  here as a pane resize, and measure() re-reads it every relayout. */
+export function railScale(scroller, rootFontPx = 16) {
+  const w = Number(scroller?.clientWidth) || 0
+  const h = Number(scroller?.clientHeight) || 0
+  const pane = Math.min(w > 0 ? w / 620 : 1, h > 0 ? h / 520 : 1)
+  const rem = Number.isFinite(rootFontPx) && rootFontPx > 0 ? rootFontPx : 16
+  const k = Math.min(1.25, Math.max(0.78, pane)) * Math.min(1.2, Math.max(0.9, rem / 16))
+  return Math.round(Math.min(1.4, Math.max(0.7, k)) * 100) / 100
+}
+
 /** Collapse whitespace and cut a message to a preview string. */
 export function previewText(raw, max = PREVIEW_CHARS) {
   const text = String(raw ?? '')
@@ -355,6 +368,143 @@ export function findSidebarScroller(root) {
   return fallback
 }
 
+// ── Show all chats ────────────────────────────────────────────────────────
+
+const LOAD_MORE_RX = /^(show\s+(more|all|older)|load\s+(more|older|all)|more\b|顯示更多|顯示全部|載入更多|載入更早|显示更多|显示全部|加载更多|加载更早|更多|全部|もっと見る|すべて表示|さらに読み込む|ver\s+m[áa]s|cargar\s+m[áa]s|afficher\s+plus|charger|mehr\s+anzeigen|alle\s+anzeigen)/i
+
+/** Every usable "load more / show more / load older" control in the list. */
+export function findLoadMores(scroller) {
+  if (!scroller || typeof scroller.querySelectorAll !== 'function') {
+    return []
+  }
+  const usable = el => Boolean(el) && el.disabled !== true && el.getAttribute?.('aria-disabled') !== 'true'
+  const label = el => String(el.getAttribute?.('aria-label') || el.textContent || '').trim()
+  const out = []
+  const add = list => {
+    for (const el of list) {
+      if (usable(el) && !out.includes(el) && LOAD_MORE_RX.test(label(el))) {
+        out.push(el)
+      }
+    }
+  }
+  add(scroller.querySelectorAll('button.portal-session-more'))
+  add(scroller.querySelectorAll('button[class~="group/more"]'))
+  for (const el of scroller.querySelectorAll('button')) {
+    if (usable(el) && !out.includes(el) && LOAD_MORE_RX.test(label(el))) {
+      out.push(el)
+    }
+  }
+  return out
+}
+
+export function findLoadMore(scroller) {
+  return findLoadMores(scroller)[0] || null
+}
+
+/** Next click that brings more chats on screen: a folded project first, then a
+ *  load-more row. `skip` holds steps that already proved to be no-ops. */
+export function nextShowAllStep(scroller, skip) {
+  if (!scroller || typeof scroller.querySelectorAll !== 'function') {
+    return null
+  }
+  const collapsed = scroller.querySelectorAll(
+    '.portal-project-row[aria-expanded="false"], [data-sessions-project] button[aria-expanded="false"]'
+  )
+  for (const el of collapsed) {
+    const sig = `exp:${String(el.textContent || '').trim().slice(0, 48)}`
+    if (!(skip && skip.has(sig))) {
+      return { el, sig, kind: 'expand' }
+    }
+  }
+  const visible = scroller.querySelectorAll('[data-hcs-row], .portal-session-item').length
+  for (const more of findLoadMores(scroller)) {
+    const sig = `more:${String(more.textContent || '').trim().slice(0, 32)}|${String(more.getAttribute?.('aria-label') || '')}|${visible}`
+    if (!(skip && skip.has(sig))) {
+      return { el: more, sig, kind: 'more' }
+    }
+  }
+  return null
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+/** Drives the app's own expand + load-more controls until the list stops
+ *  offering more. Clicking the button again while it runs stops it. */
+export function createShowAll(options = {}) {
+  const maxSteps = options.maxSteps || 400
+  const maxMs = options.maxMs || 120000
+  const settleMs = options.settleMs || 2600
+  // The whole middle pane, not one section: the sidebar can host several
+  // scroll sections (agents, projects) and the load-more rows live in all of them.
+  const getRoot =
+    options.root ||
+    (() => (typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function' ? document : null))
+  let running = false
+  let stopped = false
+
+  const run = async (onState) => {
+    if (running) {
+      stopped = true
+      return { steps: 0, stopped: true }
+    }
+    running = true
+    stopped = false
+    const skip = new Set()
+    const tries = new Map()
+    const started = Date.now()
+    let steps = 0
+    try {
+      onState?.(true)
+      while (!stopped && steps < maxSteps && Date.now() - started < maxMs) {
+        const scope = getRoot()
+        if (!scope) {
+          break
+        }
+        const step = nextShowAllStep(scope, skip)
+        if (!step) {
+          break
+        }
+        try {
+          step.el.click()
+        } catch {
+          skip.add(step.sig)
+          continue
+        }
+        steps++
+        let changed = false
+        const clicked = Date.now()
+        while (Date.now() - clicked < settleMs) {
+          await sleep(130)
+          if (stopped) {
+            break
+          }
+          const now = nextShowAllStep(getRoot() || scope, skip)
+          if (!now || now.sig !== step.sig) {
+            changed = true
+            break
+          }
+        }
+        if (!changed) {
+          // A page can take longer than the settle window: retry the same step
+          // once more before writing it off, so a slow backend never strands
+          // the rest of the list.
+          const n = (tries.get(step.sig) || 0) + 1
+          tries.set(step.sig, n)
+          if (n >= 2) {
+            skip.add(step.sig)
+          }
+        }
+      }
+    } finally {
+      running = false
+      onState?.(false)
+    }
+    return { steps, stopped }
+  }
+
+  return { run, isRunning: () => running, stop: () => { stopped = true } }
+}
+
 function ensureStyle() {
   if (typeof document === 'undefined') {
     return
@@ -371,36 +521,36 @@ function ensureStyle() {
 
 const STYLE_CSS = `
 .hcs-root{position:absolute;inset:0;pointer-events:none;z-index:44;font-family:inherit}
-.hcs-rail{position:absolute;right:0;top:0;bottom:0;width:16px;pointer-events:auto;outline:none;cursor:default;touch-action:none}
+.hcs-rail{position:absolute;right:0;top:0;bottom:0;width:calc(16px*var(--hcs-k,1));pointer-events:auto;outline:none;cursor:default;touch-action:none}
 .hcs-rail[data-hidden="true"]{display:none}
 .hcs-rail::before{content:"";position:absolute;inset:0;background:transparent;transition:background 120ms ease}
 .hcs-rail:hover::before,.hcs-rail:focus-visible::before,.hcs-rail.hcs-drag::before{background:color-mix(in srgb,var(--ui-accent) 8%,transparent)}
-.hcs-thumb{position:absolute;right:3px;width:6px;border-radius:999px;background:color-mix(in srgb,var(--ui-text-secondary) 50%,transparent);will-change:transform;transition:width 120ms ease,right 120ms ease,background 120ms ease}
-.hcs-rail:hover .hcs-thumb,.hcs-rail.hcs-drag .hcs-thumb{right:2px;width:10px;background:color-mix(in srgb,var(--ui-text-secondary) 76%,transparent)}
-.hcs-ghost{position:absolute;right:3px;width:6px;border-radius:999px;background:color-mix(in srgb,var(--theme-primary) 34%,transparent);opacity:0;pointer-events:none}
+.hcs-thumb{position:absolute;right:calc(3px*var(--hcs-k,1));width:calc(6px*var(--hcs-k,1));border-radius:999px;background:color-mix(in srgb,var(--ui-text-secondary) 50%,transparent);will-change:transform;transition:width 120ms ease,right 120ms ease,background 120ms ease}
+.hcs-rail:hover .hcs-thumb,.hcs-rail.hcs-drag .hcs-thumb{right:calc(2px*var(--hcs-k,1));width:calc(10px*var(--hcs-k,1));background:color-mix(in srgb,var(--ui-text-secondary) 76%,transparent)}
+.hcs-ghost{position:absolute;right:calc(3px*var(--hcs-k,1));width:calc(6px*var(--hcs-k,1));border-radius:999px;background:color-mix(in srgb,var(--theme-primary) 34%,transparent);opacity:0;pointer-events:none}
 .hcs-rail:hover .hcs-ghost{opacity:1}
 .hcs-marks{position:absolute;inset:0;pointer-events:none}
-.hcs-mark{position:absolute;right:4px;width:7px;height:2px;border-radius:1px;opacity:.8;transition:width 120ms ease,right 120ms ease,opacity 120ms ease}
+.hcs-mark{position:absolute;right:calc(4px*var(--hcs-k,1));width:calc(7px*var(--hcs-k,1));height:calc(2px*var(--hcs-k,1));border-radius:1px;opacity:.8;transition:width 120ms ease,right 120ms ease,opacity 120ms ease}
 .hcs-mark--user{background:var(--theme-primary)}
 .hcs-mark--assistant{background:color-mix(in srgb,var(--ui-text-tertiary) 85%,transparent)}
 .hcs-mark--system{background:color-mix(in srgb,var(--ui-text-tertiary) 45%,transparent)}
-.hcs-mark--error{background:var(--dt-destructive);height:3px}
-.hcs-mark--project{height:3px;width:10px;right:2px;opacity:.95;border-radius:2px}
+.hcs-mark--error{background:var(--dt-destructive);height:calc(3px*var(--hcs-k,1))}
+.hcs-mark--project{height:calc(3px*var(--hcs-k,1));width:calc(10px*var(--hcs-k,1));right:calc(2px*var(--hcs-k,1));opacity:.95;border-radius:2px}
 .hcs-mark--session{background:color-mix(in srgb,var(--ui-text-tertiary) 62%,transparent)}
-.hcs-mark--session.hcs-mark--current{background:var(--theme-primary);right:2px;width:11px;opacity:1}
-.hcs-mark.hcs-mark--active{right:2px;width:11px;opacity:1}
-.hcs-preview{position:absolute;right:26px;width:300px;max-width:56vw;padding:8px 10px;border-radius:8px;border:1px solid var(--ui-stroke-secondary);background:var(--ui-bg-elevated);color:var(--ui-text-secondary);font-size:11.5px;line-height:1.45;pointer-events:none;opacity:0;transition:opacity 90ms ease;z-index:2}
+.hcs-mark--session.hcs-mark--current{background:var(--theme-primary);right:calc(2px*var(--hcs-k,1));width:calc(11px*var(--hcs-k,1));opacity:1}
+.hcs-mark.hcs-mark--active{right:calc(2px*var(--hcs-k,1));width:calc(11px*var(--hcs-k,1));opacity:1}
+.hcs-preview{position:absolute;right:calc(26px*var(--hcs-k,1));width:min(calc(300px*var(--hcs-k,1)),calc(var(--hcs-pane-w,360px) - 34px*var(--hcs-k,1)));min-width:120px;padding:calc(8px*var(--hcs-k,1)) calc(10px*var(--hcs-k,1));border-radius:8px;border:1px solid var(--ui-stroke-secondary);background:var(--ui-bg-elevated);color:var(--ui-text-secondary);font-size:calc(11.5px*var(--hcs-k,1));line-height:1.45;pointer-events:none;opacity:0;transition:opacity 90ms ease;z-index:2}
 .hcs-preview.hcs-show{opacity:1}
-.hcs-preview-role{font-size:9.5px;letter-spacing:.07em;text-transform:uppercase;font-weight:600;margin-bottom:3px}
+.hcs-preview-role{font-size:calc(9.5px*var(--hcs-k,1));letter-spacing:.07em;text-transform:uppercase;font-weight:600;margin-bottom:3px}
 .hcs-preview-text{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
-.hcs-preview-hint{margin-top:5px;font-size:10px;color:var(--ui-text-tertiary)}
+.hcs-preview-hint{margin-top:5px;font-size:calc(10px*var(--hcs-k,1));color:var(--ui-text-tertiary)}
 .hcs-role--user{color:var(--theme-primary)}
 .hcs-role--assistant,.hcs-role--system,.hcs-role--session{color:var(--ui-text-tertiary)}
 .hcs-role--project{color:var(--ui-base)}
 .hcs-role--error{color:var(--dt-destructive)}
-.hcs-mapbtn{position:absolute;right:20px;top:6px;width:26px;height:26px;display:flex;align-items:center;justify-content:center;pointer-events:auto;border:1px solid var(--ui-stroke-secondary);border-radius:7px;background:var(--ui-bg-elevated);color:var(--ui-text-secondary);cursor:pointer;font-size:14px;opacity:.7;padding:0}
+.hcs-mapbtn{position:absolute;right:calc(20px*var(--hcs-k,1));top:calc(6px*var(--hcs-k,1));width:calc(26px*var(--hcs-k,1));height:calc(26px*var(--hcs-k,1));display:flex;align-items:center;justify-content:center;pointer-events:auto;border:1px solid var(--ui-stroke-secondary);border-radius:7px;background:var(--ui-bg-elevated);color:var(--ui-text-secondary);cursor:pointer;font-size:calc(14px*var(--hcs-k,1));opacity:.7;padding:0}
 .hcs-mapbtn:hover{opacity:1;color:var(--ui-base)}
-.hcs-map{position:absolute;right:22px;top:38px;bottom:10px;width:300px;max-width:calc(100% - 40px);display:flex;flex-direction:column;border-radius:10px;border:1px solid var(--ui-stroke-secondary);background:var(--ui-bg-elevated);color:var(--ui-text-secondary);font-size:12px;pointer-events:auto;overflow:hidden;z-index:3}
+.hcs-map{position:absolute;right:calc(22px*var(--hcs-k,1));top:38px;bottom:10px;width:min(calc(300px*var(--hcs-k,1)),calc(var(--hcs-pane-w,320px) - 40px));display:flex;flex-direction:column;border-radius:10px;border:1px solid var(--ui-stroke-secondary);background:var(--ui-bg-elevated);color:var(--ui-text-secondary);font-size:12px;pointer-events:auto;overflow:hidden;z-index:3}
 .hcs-map-head{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--ui-stroke-secondary);color:var(--ui-base);font-weight:600;font-size:12px}
 .hcs-map-close{margin-left:auto;display:flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:5px;background:transparent;color:var(--ui-text-tertiary);cursor:pointer;font-size:12px;padding:0}
 .hcs-map-close:hover{background:var(--ui-bg-secondary);color:var(--ui-base)}
@@ -417,6 +567,9 @@ const STYLE_CSS = `
 .hcs-sess.hcs-sess--current{background:color-mix(in srgb,var(--theme-primary) 15%,transparent);color:var(--ui-base)}
 .hcs-sess-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hcs-sess-age{font-size:10px;color:var(--ui-text-tertiary);flex:none}
+.hcs-sidebtn{position:absolute;right:calc(19px*var(--hcs-k,1));bottom:calc(9px*var(--hcs-k,1));height:calc(24px*var(--hcs-k,1));min-width:calc(30px*var(--hcs-k,1));padding:0 calc(6px*var(--hcs-k,1));display:flex;align-items:center;justify-content:center;pointer-events:auto;border:1px solid var(--ui-stroke-secondary);border-radius:7px;background:var(--ui-bg-elevated);color:var(--ui-text-secondary);cursor:pointer;font:inherit;font-size:calc(10px*var(--hcs-k,1));font-weight:600;letter-spacing:.06em;opacity:.72;z-index:5}
+.hcs-sidebtn:hover{opacity:1;color:var(--ui-base)}
+.hcs-sidebtn[data-busy="true"]{cursor:progress;color:var(--theme-primary);opacity:1}
 .hcs-row-anchor{display:inline-block;width:0;height:0;flex:none;overflow:hidden;pointer-events:none}
 [data-hcs-scroller]::-webkit-scrollbar{width:0 !important;height:0 !important}
 [data-hcs-rail-active] .thread-timeline-ticks{display:none !important}
@@ -468,6 +621,7 @@ export function createRail(options) {
   let dragging = false
   let dragOffset = 0
   let hoverMark = null
+  let scaleK = 1
 
   const railBox = () => rail.getBoundingClientRect()
 
@@ -495,8 +649,8 @@ export function createRail(options) {
       previewRole.className = `hcs-preview-role hcs-role--${mark.kind}`
       previewTextEl.textContent = markLabel(mark)
       preview.classList.add('hcs-show')
-      const top = Math.max(4, Math.min(railH - 92, mark.y - 24))
-      preview.style.top = `${top}px`
+      const top = Math.max(4 * scaleK, Math.min(railH - 92 * scaleK, mark.y - 24 * scaleK))
+      preview.style.top = `${top.toFixed(1)}px`
     } else {
       preview.classList.remove('hcs-show')
     }
@@ -551,6 +705,16 @@ export function createRail(options) {
     rail.style.top = `${Math.max(0, scrollerBox.top - containerBox.top)}px`
     rail.style.height = `${Math.max(0, scrollerBox.height)}px`
     rail.style.right = `${Math.max(0, containerBox.right - scrollerBox.right)}px`
+    // Adaptive sizing: pane size + the app's root font scale (zoom / UI scale).
+    let rootFont = 16
+    try {
+      rootFont = parseFloat(getComputedStyle(doc.documentElement).fontSize) || 16
+    } catch {
+      rootFont = 16
+    }
+    scaleK = railScale(scroller, rootFont)
+    container.style.setProperty('--hcs-k', String(scaleK))
+    container.style.setProperty('--hcs-pane-w', `${Math.round(scroller.clientWidth)}px`)
     railH = box.height
     const m = thumbMetrics(railH, scroller.clientHeight, scroller.scrollHeight, scroller.scrollTop)
     thumbH = m.height
@@ -659,6 +823,9 @@ export function createRail(options) {
   }
 
   scroller.addEventListener('scroll', onScroll, { passive: true })
+  if (typeof globalThis.addEventListener === 'function') {
+    globalThis.addEventListener('resize', touchMarks)
+  }
   rail.addEventListener('pointerdown', onPointerDown)
   rail.addEventListener('pointermove', onPointerMove)
   rail.addEventListener('pointerup', endDrag)
@@ -693,6 +860,9 @@ export function createRail(options) {
       if (frame) cancelAnimationFrame(frame)
       if (markTimer) clearTimeout(markTimer)
       scroller.removeEventListener('scroll', onScroll)
+      if (typeof globalThis.removeEventListener === 'function') {
+        globalThis.removeEventListener('resize', touchMarks)
+      }
       rail.removeEventListener('pointerdown', onPointerDown)
       rail.removeEventListener('pointermove', onPointerMove)
       rail.removeEventListener('pointerup', endDrag)
@@ -703,6 +873,8 @@ export function createRail(options) {
       resizeObserver?.disconnect()
       mutationObserver?.disconnect()
       rail.remove()
+      container.style.removeProperty('--hcs-k')
+      container.style.removeProperty('--hcs-pane-w')
     }
   }
 }
@@ -905,7 +1077,7 @@ function Rail() {
 
 /** One rail per middle-pane list. Reconciles on a timer because the list is
  *  remounted by the app (project drill-in, section collapse, sort changes). */
-export function createSidebarRail(ctx, translate) {
+export function createSidebarRail(ctx, translate, showAll) {
   if (typeof document === 'undefined' || typeof window === 'undefined') {
     return { start: () => () => {} }
   }
@@ -915,6 +1087,7 @@ export function createSidebarRail(ctx, translate) {
     if (!mounted) {
       return
     }
+    showAll?.stop?.()
     mounted.rail.destroy()
     mounted.container.remove()
     if (mounted.prevPosition !== null) {
@@ -960,6 +1133,34 @@ export function createSidebarRail(ctx, translate) {
         return firstLine((row || mark.el)?.innerText || mark.el?.textContent || '', 110)
       }
     })
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'hcs-sidebtn'
+    btn.textContent = 'ALL'
+    btn.title = translate('showall.tip')
+    btn.setAttribute('aria-label', translate('showall.tip'))
+    btn.addEventListener('click', () => {
+      if (!showAll) {
+        return
+      }
+      if (showAll.isRunning()) {
+        showAll.stop()
+        return
+      }
+      void showAll.run(busy => {
+        if (!btn.isConnected) {
+          return
+        }
+        if (busy) {
+          btn.dataset.busy = 'true'
+          btn.textContent = '…'
+        } else {
+          delete btn.dataset.busy
+          btn.textContent = 'ALL'
+        }
+      })
+    })
+    container.appendChild(btn)
     mounted = { scroller, container, rail, parent, prevPosition }
   }
 
@@ -1016,7 +1217,8 @@ const BUNDLES = {
     'role.system': 'System',
     'role.error': 'Error',
     'role.project': 'Project',
-    'role.session': 'Chat'
+    'role.session': 'Chat',
+    'showall.tip': 'Show every chat — click again to stop'
   },
   zh: {
     'map.open': '项目与对话地图',
@@ -1033,7 +1235,8 @@ const BUNDLES = {
     'role.system': '系统',
     'role.error': '错误',
     'role.project': '项目',
-    'role.session': '对话'
+    'role.session': '对话',
+    'showall.tip': '显示全部对话 —— 再按一次停'
   },
   'zh-hant': {
     'map.open': '專案與對話地圖',
@@ -1050,7 +1253,8 @@ const BUNDLES = {
     'role.system': '系統',
     'role.error': '錯誤',
     'role.project': '專案',
-    'role.session': '對話'
+    'role.session': '對話',
+    'showall.tip': '顯示全部對話 —— 再按一次停'
   },
   ja: {
     'map.open': 'プロジェクトとチャットのマップ',
@@ -1067,7 +1271,8 @@ const BUNDLES = {
     'role.system': 'システム',
     'role.error': 'エラー',
     'role.project': 'プロジェクト',
-    'role.session': 'チャット'
+    'role.session': 'チャット',
+    'showall.tip': 'すべてのチャットを表示 — もう一度押すと停止'
   },
   es: {
     'map.open': 'Mapa de proyectos y chats',
@@ -1084,7 +1289,8 @@ const BUNDLES = {
     'role.system': 'Sistema',
     'role.error': 'Error',
     'role.project': 'Proyecto',
-    'role.session': 'Chat'
+    'role.session': 'Chat',
+    'showall.tip': 'Mostrar todos los chats — pulsa otra vez para parar'
   },
   fr: {
     'map.open': 'Carte des projets et chats',
@@ -1101,7 +1307,8 @@ const BUNDLES = {
     'role.system': 'Système',
     'role.error': 'Erreur',
     'role.project': 'Projet',
-    'role.session': 'Chat'
+    'role.session': 'Chat',
+    'showall.tip': 'Afficher tous les chats — recliquer pour arrêter'
   },
   de: {
     'map.open': 'Karte der Projekte und Chats',
@@ -1118,7 +1325,8 @@ const BUNDLES = {
     'role.system': 'System',
     'role.error': 'Fehler',
     'role.project': 'Projekt',
-    'role.session': 'Chat'
+    'role.session': 'Chat',
+    'showall.tip': 'Alle Chats anzeigen — erneut klicken zum Stoppen'
   }
 }
 
@@ -1257,9 +1465,21 @@ export default {
       }
     })
 
+    const showAll = createShowAll()
+    ctx.register({
+      id: 'show-all',
+      area: PALETTE_AREA,
+      data: {
+        id: 'chat-scrollbar.showall',
+        label: 'Show all chats in the Chats list',
+        keywords: ['show all', 'chats', 'load all', 'expand', 'sidebar'],
+        run: () => void showAll.run()
+      }
+    })
+
     // Middle-pane rail manager: lifetime tied to the plugin, not to a render.
     try {
-      const manager = createSidebarRail(ctx, translate)
+      const manager = createSidebarRail(ctx, translate, showAll)
       const stop = manager.start()
       if (typeof ctx.onDispose === 'function') {
         ctx.onDispose(stop)

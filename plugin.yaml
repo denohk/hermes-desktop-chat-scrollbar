@@ -1,6 +1,6 @@
 name: chat-scrollbar
 label: Hermes Desktop - Chat Scrollbar & Chats Map
-version: 1.1.0
+version: 1.2.0
 author: chat-scrollbar contributors
 license: MIT
 homepage: https://github.com/denohk/hermes-desktop-chat-scrollbar
@@ -13,7 +13,10 @@ description: >
   error), hover preview of the nearest message and click-to-jump. The Chats
   list rail adds a tick per project in its own colour, a tick per chat row with
   the current chat lit, hover preview and click-to-jump. A map button opens
-  every project and its chats with the current one highlighted. Desktop-only
+  every project and its chats with the current one highlighted, and an ALL button that
+  expands every project and loads every page of chats at once. Rail sizes follow the pane
+  size and the app UI scale, so the same build fits small laptops, 4K monitors and tiled
+  panes. Desktop-only
   (desktop/plugin.js inside the plugin SDK surface); no agent tools, hooks,
   middleware or env vars. No network calls, no telemetry, no stored content.
 requires_hermes: ">=1.0.7"

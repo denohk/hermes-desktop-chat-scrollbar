@@ -251,6 +251,84 @@ const T = await import(pathToFileURL(work).href)
   check('findSidebarScroller: portal probe works', T.findSidebarScroller(doc) === probe.parentElement)
 }
 
+{
+  // adaptive scale: pane size x root font scale, clamped
+  check('railScale: a big pane scales up but is capped', T.railScale({ clientWidth: 1600, clientHeight: 1200 }, 16) === 1.25)
+  check('railScale: a small pane scales down', T.railScale({ clientWidth: 380, clientHeight: 300 }, 16) < 1)
+  check('railScale: a narrow tiled pane stays usable', T.railScale({ clientWidth: 240, clientHeight: 800 }, 16) >= 0.7)
+  check('railScale: root font scale (zoom) grows the rail', T.railScale({ clientWidth: 620, clientHeight: 520 }, 20) > T.railScale({ clientWidth: 620, clientHeight: 520 }, 16))
+  check('railScale: unknown pane falls back to 1', T.railScale(null, 16) === 1)
+}
+
+{
+  // show-all: find the load-more control, prefer expanding folded projects first
+  const mkBtn = (cls, text, attrs = {}) => ({
+    className: cls,
+    textContent: text,
+    disabled: false,
+    getAttribute: name => attrs[name] ?? null,
+    click() { this.clicked = (this.clicked || 0) + 1 }
+  })
+  const more = mkBtn('portal-session-more w-full', 'Load older')
+  const scroller = {
+    querySelectorAll: sel => (sel === 'button.portal-session-more' ? [more] : [])
+  }
+  check('findLoadMore: portal load-older button', T.findLoadMore(scroller) === more)
+
+  const ariaMore = mkBtn('', '更多', { 'aria-label': 'Show more chats' })
+  check('findLoadMore: aria-label fallback', T.findLoadMore({ querySelectorAll: sel => (sel === 'button' ? [ariaMore] : []) }) === ariaMore)
+  const disabled = { ...more, disabled: true }
+  check('findLoadMore: disabled button ignored', T.findLoadMore({ querySelectorAll: sel => (sel === 'button.portal-session-more' ? [disabled] : []) }) === null)
+
+  const collapsed = mkBtn('portal-project-row', 'Six automation 11', { 'aria-expanded': 'false' })
+  const both = {
+    querySelectorAll: sel => {
+      if (sel.startsWith('.portal-project-row[aria-expanded')) return [collapsed]
+      if (sel === 'button.portal-session-more') return [more]
+      if (sel.includes('portal-session-item')) return [{}, {}]
+      return []
+    }
+  }
+  const step = T.nextShowAllStep(both)
+  check('nextShowAllStep: folded project first', step.kind === 'expand' && step.el === collapsed)
+  check('nextShowAllStep: skip list suppresses a no-op step', T.nextShowAllStep(both, new Set([step.sig]))?.kind === 'more')
+}
+
+{
+  // show-all loop: expand folded projects, click load-more until none remain
+  const rows = []
+  const collapsed = [{ click() { this.done = true; collapsed.length = 0; rows.push({}, {}) } }]
+  let remaining = 2
+  const moreBtn = {
+    disabled: false,
+    textContent: 'Load older',
+    getAttribute: () => null,
+    click() { remaining -= 1; rows.push({}, {}, {}) }
+  }
+  let moreClicks = 0
+  const scroller = {
+    scrollHeight: 900,
+    clientHeight: 300,
+    clientWidth: 280,
+    parentElement: null,
+    querySelectorAll: sel => {
+      if (sel.startsWith('.portal-project-row[aria-expanded')) return collapsed.filter(() => !collapsed.cleared)
+      if (sel === 'button.portal-session-more') return (moreClicks < 2 ? [moreBtn] : [])
+      if (sel === 'button' || sel === 'button[class~="group/more"]') return []
+      if (sel.includes('portal-session-item')) return rows
+      return []
+    }
+  }
+  const origClick = moreBtn.click
+  moreBtn.click = function () { moreClicks += 1; origClick.call(this) }
+  const showAll = T.createShowAll({ settleMs: 250, root: () => scroller })
+  const states = []
+  const result = await showAll.run(busy => states.push(busy))
+  check('showAll: clicked expand once and load-more twice', moreClicks === 2 && result.steps === 3)
+  check('showAll: busy state toggled on and off', states[0] === true && states[states.length - 1] === false)
+  check('showAll: rows grew to all loaded chats', rows.length === 8)
+}
+
 // ── register() ────────────────────────────────────────────────────────────
 const storage = new Map()
 const ctx = {
@@ -264,7 +342,7 @@ const ctx = {
 const __registrations = []
 plugin.register(ctx)
 check('register: plugin id', plugin.id === 'chat-scrollbar')
-check('register: overlay + row anchor + four palette commands', __registrations.length === 6)
+check('register: overlay + row anchor + five palette commands', __registrations.length === 7)
 const overlay = __registrations.find(c => c.area === 'chat.overlay')
 check('register: overlay contribution renders', typeof overlay?.render === 'function')
 const rowAnchor = __registrations.find(c => c.area === 'sessionRow.leading')

@@ -31,6 +31,12 @@ This plugin puts a permanent rail on the right edge of both scrollers:
 | Ticks | one per turn: you (accent), Hermes (grey), system (faint), error (red) | one per **project** (its own colour) + one per **chat** (current chat lit in the accent) |
 | Hover | preview of the message nearest the pointer | preview of the project / chat nearest the pointer |
 | Click | jump straight to that point | jump straight to that point |
+| **ALL** button | — | expands every project and loads **every** page of chats — no more "Show more" paging |
+
+Sizing is **adaptive**: rail width, thumb, ticks and the preview card derive from the pane's
+own size and the app's root font scale (zoom / UI scale), so one build fits a 13" laptop,
+a 4K monitor, a narrow tiled chat pane and a multi-monitor setup (the rail re-measures when
+the pane resizes, the window moves to another monitor, or the zoom changes).
 
 ![Three steps: the rail with markers, hover preview, the Projects & chats map](docs/how-to-use.gif)
 
@@ -93,6 +99,8 @@ colour per project, one tick per chat.
 - `Chats list scrollbar rail: on / off`
 - `Scrollbar markers on / off`
 - `Open the Projects & chats map`
+- `Show all chats in the Chats list` — the same job as the ALL button at the bottom of the
+  middle pane rail (click it again, or the command again, to stop early)
 
 While the chat rail is on, the app's own faint timeline ticks are hidden (one rail, not
 two). The toggles persist per machine.

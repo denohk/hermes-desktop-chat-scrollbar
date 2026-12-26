@@ -28,8 +28,13 @@ App 本身嘅捲動條手指，喺滑鼠未移去 scroller 之前係**透明**�
 | --- | --- | --- |
 | 手指 | 永遠見到、可拖、可點、可用方向鍵 | 一樣 |
 | 刻度 | 每段對話：你（主題色）、Hermes（灰）、系統（淡灰）、錯誤（紅） | 每個**專案**一隻色、每個**對話**一個刻度（當前對話亮起） |
-| 懸停 | 預覽最接近指標嘅訊息 | 覽最接近指標嘅專案／對話 |
+| 懸停 | 預覽最接近指標嘅訊息 | 預覽最接近指標嘅專案／對話 |
 | 點擊 | 直接跳去該位置 | 直接跳去該位置 |
+| **ALL** 掣 | — | 展開所有專案＋載入**全部**頁數嘅對話，唔使再逐次撳「Show more」 |
+
+尺寸係**自動適應**：rail 闊度、手指、刻度同預覽卡都按 pane 本身大細 ＋ app 根字體比例
+（縮放／UI scale）計，所以同一個 build 喺 13 吋 laptop、4K 芒、窄嘅 tiled chat pane、
+甚至搬去另一個芒都啱用（pane 改大小、視窗搬去另一個螢幕、或者改縮放，rail 會自動重新量度）。
 
 ![三步：刻度列、懸停預覽、專案與對話地圖](docs/how-to-use.gif)
 
@@ -87,6 +92,7 @@ App 本身嘅捲動條手指，喺滑鼠未移去 scroller 之前係**透明**�
 - `Chats list scrollbar rail: on / off`
 - `Scrollbar markers on / off`
 - `Open the Projects & chats map`
+- `Show all chats in the Chats list` —— 中間欄 rail 底部嘅 ALL 掣一樣（再撳一次即停）
 
 對話欄開住嘅時候，app 自己嗰條淡色 timeline 刻度會隱藏（只留一條 rail，唔會兩條
 疊住）。開關設定會記住。
