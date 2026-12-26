@@ -370,7 +370,7 @@ export function findSidebarScroller(root) {
 
 // ── Show all chats ────────────────────────────────────────────────────────
 
-const LOAD_MORE_RX = /^(show\s+(more|all|older)|load\s+(more|older|all)|more\b|顯示更多|顯示全部|載入更多|載入更早|显示更多|显示全部|加载更多|加载更早|更多|全部|もっと見る|すべて表示|さらに読み込む|ver\s+m[áa]s|cargar\s+m[áa]s|afficher\s+plus|charger|mehr\s+anzeigen|alle\s+anzeigen)/i
+const LOAD_MORE_RX = /^((show|load)\s+(more|all|older)\b|顯示更多|顯示全部|載入更多|載入更早|显示更多|显示全部|加载更多|加载更早|もっと見る|すべて表示|さらに読み込む|ver\s+m[áa]s|cargar\s+m[áa]s|afficher\s+plus|charger\s+plus|mehr\s+anzeigen|alle\s+anzeigen)/i
 
 /** Every usable "load more / show more / load older" control in the list. */
 export function findLoadMores(scroller) {
@@ -1453,6 +1453,27 @@ const BUNDLES = {
   }
 }
 
+/** Locale for this plugin's own copy (the app's i18n lookup is not part of
+ *  the plugin SDK surface for the imperative side, so resolve from the
+ *  document language and fall back to English). */
+export function detectLocale(lang) {
+  const code = String(lang || (typeof document !== 'undefined' && document.documentElement?.lang) || (typeof navigator !== 'undefined' && navigator.language) || 'en').toLowerCase()
+  if (code.startsWith('zh')) {
+    return code.includes('hant') || code.includes('-tw') || code.includes('-hk') || code.includes('-mo') ? 'zh-hant' : 'zh'
+  }
+  for (const prefix of ['ja', 'es', 'fr', 'de']) {
+    if (code.startsWith(prefix)) {
+      return prefix
+    }
+  }
+  return 'en'
+}
+
+export function translateKey(key, lang) {
+  const locale = detectLocale(lang)
+  return BUNDLES[locale]?.[key] ?? BUNDLES.en[key] ?? key
+}
+
 // ── settings ──────────────────────────────────────────────────────────────
 
 function readSettings(ctx) {
@@ -1510,16 +1531,7 @@ export default {
       // Copy falls back to the raw keys.
     }
 
-    const translate = (key, ...args) => {
-      try {
-        if (typeof ctx.i18n?.t === 'function') {
-          return ctx.i18n.t(key, ...args)
-        }
-      } catch {
-        // fall through to the English bundle
-      }
-      return BUNDLES.en[key] || key
-    }
+    const translate = key => translateKey(key)
 
     ctx.register({
       id: 'rail',

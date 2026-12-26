@@ -353,6 +353,27 @@ const T = await import(pathToFileURL(work).href)
   check('shrink: busy state toggled', states[0] === true && states[states.length - 1] === false)
 }
 
+{
+  // copy: our own translator resolves the bundle (ctx.i18n.t is not on the SDK surface)
+  check('translateKey: english', T.translateKey('showall.tip', 'en') === 'Show every chat — click again to stop')
+  check('translateKey: traditional chinese', T.translateKey('shrink.tip', 'zh-TW') === '收起全部對話，只剩標題')
+  check('translateKey: simplified chinese', T.translateKey('shrink.tip', 'zh-CN') === '收起全部对话，只剩标题')
+  check('translateKey: japanese', T.translateKey('showall.tip', 'ja-JP').startsWith('すべて'))
+  check('translateKey: unknown locale falls back to english', T.translateKey('shrink.tip', 'xx') === 'Fold every chat back to titles')
+  check('translateKey: unknown key echoes the key', T.translateKey('nope.nope', 'en') === 'nope.nope')
+  check('detectLocale: hk -> zh-hant', T.detectLocale('zh-HK') === 'zh-hant' && T.detectLocale('zh-CN') === 'zh')
+
+  // load-more filter: never a menu button, never "Show less"
+  const mk = (label, cls = '') => ({ className: cls, textContent: label, disabled: false, getAttribute: n => (n === 'aria-label' ? label : null) })
+  const menu = mk('More options')
+  const less = mk('Show less', 'portal-session-more')
+  const more = mk('Show more (105)', 'portal-session-more')
+  const older = mk('Load older', 'portal-session-more')
+  check('findLoadMores: ignores More options menus', T.findLoadMores({ querySelectorAll: sel => (sel === 'button' ? [menu] : []) }).length === 0)
+  check('findLoadMores: ignores Show less', T.findLoadMores({ querySelectorAll: sel => (sel === 'button.portal-session-more' ? [less] : []) }).length === 0)
+  check('findLoadMores: keeps Show more (N) and Load older', T.findLoadMores({ querySelectorAll: sel => (sel === 'button.portal-session-more' ? [less, more, older] : []) }).length === 2)
+}
+
 // ── register() ────────────────────────────────────────────────────────────
 const storage = new Map()
 const ctx = {
