@@ -1,0 +1,1271 @@
+/**
+ * chat-scrollbar — visible, VS Code style scrollbars for Hermes Desktop:
+ * one on the right of the chat transcript, one on the right of the middle
+ * Chats pane (projects + conversations), plus a Projects & Chats map.
+ *
+ * Why: the desktop app's own scrollbar thumb is transparent until you hover
+ * the scroller (18% on hover), so a long chat or a long chat list looks like
+ * it has no scrollbar at all. This plugin draws its own always-visible rail
+ * over each scroller's right edge:
+ *
+ *   chat rail   - draggable thumb, turn markers (you / Hermes / system /
+ *                 error), hover preview of the nearest message, click to jump;
+ *   sidebar rail - thumb + tick per project (one colour per project) and per
+ *                 chat row (the current chat lit), hover preview, click to jump;
+ *   map button  - opens "Projects & chats": every project with its chats,
+ *                 the current chat highlighted, click to switch.
+ *
+ * Catalog build: SDK surface + generic selectors only. No `[data-slot]`
+ * lookups, no edits to core files, no network calls, no telemetry, nothing
+ * stored beyond the plugin's own toggles in ctx.storage.
+ */
+
+import React from 'react'
+import {
+  atom,
+  host,
+  useValue,
+  PALETTE_AREA,
+  CHAT_OVERLAY_AREA,
+  SESSION_ROW_AREAS,
+  useChatOverlay,
+  usePluginI18n
+} from '@hermes/plugin-sdk'
+
+const ID = 'chat-scrollbar'
+const STORE_KEY = 'settings.v1'
+const STYLE_ID = 'hcs-style'
+const MIN_THUMB = 30
+const PREVIEW_CHARS = 320
+const MAX_MARKS = 800
+const SIDEBAR_POLL_MS = 600
+
+const DEFAULTS = { enabled: true, markers: true, hideCoreTimeline: true, sidebar: true }
+
+/** Plugin-local state; persisted through ctx.storage on every change. */
+export const $settings = atom({ ...DEFAULTS })
+export const $mapOpen = atom(false)
+
+const ROLE_LABEL_KEYS = {
+  user: 'role.user',
+  assistant: 'role.assistant',
+  system: 'role.system',
+  error: 'role.error',
+  project: 'role.project',
+  session: 'role.session'
+}
+
+/** One colour per project, stable across restarts (hash of the project id). */
+export const PROJECT_PALETTE = [
+  '#4c8dff',
+  '#3fb97a',
+  '#e0a43b',
+  '#c77dff',
+  '#ff7a59',
+  '#2bb6c9',
+  '#ef5da8',
+  '#8fb339'
+]
+
+/** Project colours the backend reported (projects.tree rows that carry one). */
+export const projectColors = new Map()
+
+export function colorForProject(id) {
+  const key = String(id || '')
+  const known = projectColors.get(key)
+  if (known) {
+    return known
+  }
+  let hash = 0
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0
+  }
+  return PROJECT_PALETTE[hash % PROJECT_PALETTE.length]
+}
+
+// ── pure helpers (exported so the Node harness can test them) ──────────────
+
+export const clamp01 = value => Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0))
+
+/** Thumb geometry for a classic scrollbar rail. */
+export function thumbMetrics(railH, clientH, scrollH, scrollTop) {
+  const height0 = Math.max(0, railH)
+  if (!(height0 > 0) || !(scrollH > clientH + 1)) {
+    return { scrollable: false, top: 0, height: height0, maxTop: 0, ratio: 0 }
+  }
+  const height = Math.min(height0, Math.max(MIN_THUMB, (clientH / scrollH) * height0))
+  const maxTop = Math.max(1, height0 - height)
+  const maxScroll = Math.max(1, scrollH - clientH)
+  const ratio = clamp01(scrollTop / maxScroll)
+  return { scrollable: true, top: ratio * maxTop, height, maxTop, ratio }
+}
+
+/** scrollTop that puts the pointer's rail position at the viewport centre. */
+export function railYToScrollTop(y, railH, clientH, scrollH, thumbH) {
+  const maxTop = Math.max(1, railH - thumbH)
+  const maxScroll = Math.max(0, scrollH - clientH)
+  return clamp01(y / maxTop) * maxScroll
+}
+
+/** Content offset (px from the top of the scroll content) -> 0..1 rail fraction. */
+export function contentFrac(topInContent, scrollH) {
+  return clamp01(topInContent / Math.max(1, scrollH))
+}
+
+/** Collapse whitespace and cut a message to a preview string. */
+export function previewText(raw, max = PREVIEW_CHARS) {
+  const text = String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (text.length <= max) {
+    return text
+  }
+  return `${text.slice(0, max - 1).trimEnd()}…`
+}
+
+/** First non-empty line only — a list row's label without its metadata. */
+export function firstLine(raw, max = 110) {
+  const line = String(raw ?? '')
+    .split('\n')
+    .map(part => part.trim())
+    .find(Boolean)
+  return previewText(line || '', max)
+}
+
+/** "now" / "5m" / "3h" / "9d" — the sidebar's compact age format. */
+export function shortAge(ms, now = Date.now()) {
+  const seconds = Math.max(0, Math.floor((now - Number(ms || 0)) / 1000))
+  if (seconds < 60) return 'now'
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`
+  return `${Math.floor(seconds / 86400)}d`
+}
+
+/** Turn a `projects.tree` payload into the flat rows the map panel renders. */
+export function normalizeTree(payload) {
+  const projects = Array.isArray(payload?.projects) ? payload.projects : []
+  return projects.map(project => {
+    const sessions = Array.isArray(project.previewSessions) ? project.previewSessions.map(normSession) : []
+    const count = Number.isFinite(project.sessionCount) ? project.sessionCount : sessions.length
+    const color = project.color || ''
+    if (project.id && color) {
+      projectColors.set(String(project.id), color)
+    }
+    return {
+      id: String(project.id ?? ''),
+      label: String(project.label ?? project.name ?? 'Untitled'),
+      color,
+      home: Boolean(project.isNoProject),
+      count,
+      sessions,
+      hasMore: count > sessions.length
+    }
+  })
+}
+
+export function normSession(session) {
+  const raw = Number(session?.last_active ?? session?.lastActive ?? session?.started_at ?? 0)
+  return {
+    id: String(session?.id ?? session?.session_id ?? ''),
+    title: String(session?.title || 'Untitled chat'),
+    lastActive: raw > 1e12 ? raw : raw > 1e9 ? raw * 1000 : 0,
+    preview: String(session?.preview ?? '')
+  }
+}
+
+/** Collect every session-shaped object out of a hydrated project node. */
+export function flattenSessions(node) {
+  const seen = new Map()
+  const walk = (value, depth) => {
+    if (!value || typeof value !== 'object' || depth > 8) {
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        walk(item, depth + 1)
+      }
+      return
+    }
+    if (typeof value.id === 'string' && typeof value.title === 'string' && !seen.has(value.id)) {
+      seen.set(value.id, normSession(value))
+    }
+    for (const child of Object.values(value)) {
+      walk(child, depth + 1)
+    }
+  }
+  walk(node, 0)
+  return Array.from(seen.values()).sort((a, b) => b.lastActive - a.lastActive)
+}
+
+// ── DOM helpers ───────────────────────────────────────────────────────────
+
+const isVisibleRect = rect => rect && rect.height > 0 && rect.width > 0
+
+/** The chat's own scroll container: the largest scrollable box inside the
+ *  chat surface. Generic overflow/geometry only — no app markup selectors. */
+export function findScroller(surface, minHeight) {
+  if (!surface || typeof surface.querySelectorAll !== 'function') {
+    return null
+  }
+  let best = null
+  let bestScore = 0
+  const nodes = surface.querySelectorAll('*')
+  for (const node of nodes) {
+    if (node.tagName === 'TEXTAREA' || node.tagName === 'INPUT' || node.isContentEditable === true) {
+      continue
+    }
+    if (typeof node.closest === 'function' && node.closest('.hcs-root')) {
+      continue
+    }
+    if (!(node.scrollHeight > node.clientHeight + 4)) {
+      continue
+    }
+    const rect = node.getBoundingClientRect()
+    if (!isVisibleRect(rect) || rect.width < 220 || rect.height < Math.max(120, minHeight * 0.35)) {
+      continue
+    }
+    const style = getComputedStyle(node)
+    if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') {
+      continue
+    }
+    const score = rect.width * rect.height
+    if (score > bestScore) {
+      bestScore = score
+      best = node
+    }
+  }
+  return best
+}
+
+/** Turn markers: message roots carry a role, error cards carry role=alert. */
+export function collectMarks(scroller, max = MAX_MARKS) {
+  const rect = scroller.getBoundingClientRect()
+  const scrollTop = scroller.scrollTop
+  const scrollH = scroller.scrollHeight || 1
+  const out = []
+  const nodes = scroller.querySelectorAll('[data-role], [role="alert"]')
+  for (const node of nodes) {
+    const isAlert = node.getAttribute('role') === 'alert'
+    const role = node.getAttribute('data-role')
+    const kind = isAlert ? 'error' : role === 'user' || role === 'assistant' || role === 'system' ? role : null
+    if (!kind) {
+      continue
+    }
+    const box = node.getBoundingClientRect()
+    if (!isVisibleRect(box)) {
+      continue
+    }
+    const frac = contentFrac(box.top - rect.top + scrollTop, scrollH)
+    if (out.length >= max) {
+      break
+    }
+    out.push({ kind, frac, el: node })
+  }
+  out.sort((a, b) => a.frac - b.frac)
+  return out
+}
+
+/** Middle-pane markers: one tick per project row (its own colour) and one per
+ *  chat row (the current chat lit). Chat rows are found through the zero-size
+ *  anchors this plugin parks in the session-row leading slot. */
+export function collectSidebarMarks(scroller, currentId = '', max = MAX_MARKS) {
+  if (!scroller || typeof scroller.querySelectorAll !== 'function') {
+    return []
+  }
+  const rect = scroller.getBoundingClientRect()
+  const scrollTop = scroller.scrollTop
+  const scrollH = scroller.scrollHeight || 1
+  const out = []
+  const push = (kind, el, color, at) => {
+    if (out.length >= max) {
+      return
+    }
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) {
+      return
+    }
+    const box = el.getBoundingClientRect()
+    const y = at === 'top' ? box.top : box.top + box.height / 2
+    out.push({ kind, frac: contentFrac(y - rect.top + scrollTop, scrollH), el, color })
+  }
+  const all = sel => Array.from(scroller.querySelectorAll(sel))
+
+  // Projects: classic sidebar containers carry ids; the redesigned (portal)
+  // sidebar rows carry none, so the colour key is the project's own name.
+  const projects = all('[data-sessions-project]')
+  if (projects.length) {
+    for (const el of projects) {
+      push('project', el, colorForProject(el.getAttribute('data-sessions-project')), 'top')
+    }
+  } else {
+    for (const el of all('.portal-project-row')) {
+      const name = el.querySelector('.portal-project-name')?.textContent || el.textContent || ''
+      push('project', el, colorForProject(firstLine(name, 60).replace(/\s*\d+$/, '')), 'center')
+    }
+  }
+
+  // Chats: the zero-size anchors this plugin parks in session rows (both
+  // shells render the sessionRow.leading slot); the portal's own row class is
+  // the fallback for a host that does not.
+  const anchors = all('[data-hcs-row]')
+  if (anchors.length) {
+    for (const el of anchors) {
+      const rowId = el.getAttribute('data-hcs-row') || ''
+      push('session', el, rowId && rowId === String(currentId) ? 'current' : '', 'center')
+    }
+  } else {
+    for (const el of all('.portal-session-item')) {
+      const active = typeof el.querySelector === 'function' && el.querySelector('[aria-current="page"]')
+      push('session', el, active ? 'current' : '', 'center')
+    }
+  }
+  out.sort((a, b) => a.frac - b.frac)
+  return out
+}
+
+/** Find the middle pane's scroll list: walk up from a row we can recognise. */
+export function findSidebarScroller(root) {
+  const doc = root || (typeof document !== 'undefined' ? document : null)
+  if (!doc || typeof doc.querySelector !== 'function') {
+    return null
+  }
+  const probe =
+    doc.querySelector('[data-sessions-project]') ||
+    doc.querySelector('[data-hcs-row]') ||
+    doc.querySelector('.portal-project-row') ||
+    doc.querySelector('.portal-session-item') ||
+    null
+  if (!probe) {
+    return null
+  }
+  let el = probe.parentElement
+  let fallback = null
+  while (el && el !== doc.body) {
+    if (el.scrollHeight > el.clientHeight + 4 && el.clientWidth >= 150 && typeof getComputedStyle === 'function') {
+      const style = getComputedStyle(el)
+      if (style.overflowY === 'auto' || style.overflowY === 'scroll') {
+        // Innermost scrollable ancestor wins: that is the list the rows live in.
+        return el
+      }
+      if (!fallback) {
+        fallback = el
+      }
+    }
+    el = el.parentElement
+  }
+  return fallback
+}
+
+function ensureStyle() {
+  if (typeof document === 'undefined') {
+    return
+  }
+  const existing = document.getElementById(STYLE_ID)
+  const style = existing || document.createElement('style')
+  style.id = STYLE_ID
+  style.textContent = STYLE_CSS
+  if (existing) {
+    return
+  }
+  ;(document.head || document.documentElement).appendChild(style)
+}
+
+const STYLE_CSS = `
+.hcs-root{position:absolute;inset:0;pointer-events:none;z-index:44;font-family:inherit}
+.hcs-rail{position:absolute;right:0;top:0;bottom:0;width:16px;pointer-events:auto;outline:none;cursor:default;touch-action:none}
+.hcs-rail[data-hidden="true"]{display:none}
+.hcs-rail::before{content:"";position:absolute;inset:0;background:transparent;transition:background 120ms ease}
+.hcs-rail:hover::before,.hcs-rail:focus-visible::before,.hcs-rail.hcs-drag::before{background:color-mix(in srgb,var(--ui-accent) 8%,transparent)}
+.hcs-thumb{position:absolute;right:3px;width:6px;border-radius:999px;background:color-mix(in srgb,var(--ui-text-secondary) 50%,transparent);will-change:transform;transition:width 120ms ease,right 120ms ease,background 120ms ease}
+.hcs-rail:hover .hcs-thumb,.hcs-rail.hcs-drag .hcs-thumb{right:2px;width:10px;background:color-mix(in srgb,var(--ui-text-secondary) 76%,transparent)}
+.hcs-ghost{position:absolute;right:3px;width:6px;border-radius:999px;background:color-mix(in srgb,var(--theme-primary) 34%,transparent);opacity:0;pointer-events:none}
+.hcs-rail:hover .hcs-ghost{opacity:1}
+.hcs-marks{position:absolute;inset:0;pointer-events:none}
+.hcs-mark{position:absolute;right:4px;width:7px;height:2px;border-radius:1px;opacity:.8;transition:width 120ms ease,right 120ms ease,opacity 120ms ease}
+.hcs-mark--user{background:var(--theme-primary)}
+.hcs-mark--assistant{background:color-mix(in srgb,var(--ui-text-tertiary) 85%,transparent)}
+.hcs-mark--system{background:color-mix(in srgb,var(--ui-text-tertiary) 45%,transparent)}
+.hcs-mark--error{background:var(--dt-destructive);height:3px}
+.hcs-mark--project{height:3px;width:10px;right:2px;opacity:.95;border-radius:2px}
+.hcs-mark--session{background:color-mix(in srgb,var(--ui-text-tertiary) 62%,transparent)}
+.hcs-mark--session.hcs-mark--current{background:var(--theme-primary);right:2px;width:11px;opacity:1}
+.hcs-mark.hcs-mark--active{right:2px;width:11px;opacity:1}
+.hcs-preview{position:absolute;right:26px;width:300px;max-width:56vw;padding:8px 10px;border-radius:8px;border:1px solid var(--ui-stroke-secondary);background:var(--ui-bg-elevated);color:var(--ui-text-secondary);font-size:11.5px;line-height:1.45;pointer-events:none;opacity:0;transition:opacity 90ms ease;z-index:2}
+.hcs-preview.hcs-show{opacity:1}
+.hcs-preview-role{font-size:9.5px;letter-spacing:.07em;text-transform:uppercase;font-weight:600;margin-bottom:3px}
+.hcs-preview-text{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.hcs-preview-hint{margin-top:5px;font-size:10px;color:var(--ui-text-tertiary)}
+.hcs-role--user{color:var(--theme-primary)}
+.hcs-role--assistant,.hcs-role--system,.hcs-role--session{color:var(--ui-text-tertiary)}
+.hcs-role--project{color:var(--ui-base)}
+.hcs-role--error{color:var(--dt-destructive)}
+.hcs-mapbtn{position:absolute;right:20px;top:6px;width:26px;height:26px;display:flex;align-items:center;justify-content:center;pointer-events:auto;border:1px solid var(--ui-stroke-secondary);border-radius:7px;background:var(--ui-bg-elevated);color:var(--ui-text-secondary);cursor:pointer;font-size:14px;opacity:.7;padding:0}
+.hcs-mapbtn:hover{opacity:1;color:var(--ui-base)}
+.hcs-map{position:absolute;right:22px;top:38px;bottom:10px;width:300px;max-width:calc(100% - 40px);display:flex;flex-direction:column;border-radius:10px;border:1px solid var(--ui-stroke-secondary);background:var(--ui-bg-elevated);color:var(--ui-text-secondary);font-size:12px;pointer-events:auto;overflow:hidden;z-index:3}
+.hcs-map-head{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--ui-stroke-secondary);color:var(--ui-base);font-weight:600;font-size:12px}
+.hcs-map-close{margin-left:auto;display:flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:5px;background:transparent;color:var(--ui-text-tertiary);cursor:pointer;font-size:12px;padding:0}
+.hcs-map-close:hover{background:var(--ui-bg-secondary);color:var(--ui-base)}
+.hcs-map-body{flex:1;overflow-y:auto;padding:6px}
+.hcs-map-empty{padding:14px 8px;color:var(--ui-text-tertiary);font-size:11.5px;text-align:center}
+.hcs-proj-row{display:flex;align-items:center;gap:6px;width:100%;padding:5px 6px;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer;text-align:left;font:inherit}
+.hcs-proj-row:hover{background:var(--ui-bg-secondary)}
+.hcs-proj-caret{width:10px;flex:none;color:var(--ui-text-tertiary);font-size:9px}
+.hcs-proj-dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--theme-primary)}
+.hcs-proj-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-base)}
+.hcs-proj-count{font-size:10.5px;color:var(--ui-text-tertiary)}
+.hcs-sess{display:flex;align-items:center;gap:6px;width:calc(100% - 18px);margin-left:18px;padding:4px 6px;border:0;border-radius:6px;background:transparent;color:var(--ui-text-secondary);font:inherit;cursor:pointer;text-align:left}
+.hcs-sess:hover{background:var(--ui-bg-secondary);color:var(--ui-base)}
+.hcs-sess.hcs-sess--current{background:color-mix(in srgb,var(--theme-primary) 15%,transparent);color:var(--ui-base)}
+.hcs-sess-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hcs-sess-age{font-size:10px;color:var(--ui-text-tertiary);flex:none}
+.hcs-row-anchor{display:inline-block;width:0;height:0;flex:none;overflow:hidden;pointer-events:none}
+[data-hcs-scroller]::-webkit-scrollbar{width:0 !important;height:0 !important}
+[data-hcs-rail-active] .thread-timeline-ticks{display:none !important}
+`
+
+// ── the rail engine (shared by the chat rail and the middle-pane rail) ─────
+
+/**
+ * Build one rail inside `container` (which must be positioned) for `scroller`.
+ * Returns { destroy, relayout } so the caller can tear it down or re-measure.
+ */
+export function createRail(options) {
+  const { doc, container, scroller, t, getMarks } = options
+  const rail = doc.createElement('div')
+  rail.className = `hcs-rail${options.extraClass ? ` ${options.extraClass}` : ''}`
+  rail.setAttribute('role', 'scrollbar')
+  rail.setAttribute('tabindex', '0')
+  rail.setAttribute('aria-orientation', 'vertical')
+  rail.setAttribute('aria-label', t('rail.label'))
+  rail.setAttribute('aria-valuemin', '0')
+  rail.setAttribute('aria-valuemax', '100')
+  rail.setAttribute('aria-valuenow', '0')
+
+  const marksBox = doc.createElement('div')
+  marksBox.className = 'hcs-marks'
+  const ghost = doc.createElement('div')
+  ghost.className = 'hcs-ghost'
+  const thumb = doc.createElement('div')
+  thumb.className = 'hcs-thumb'
+  const preview = doc.createElement('div')
+  preview.className = 'hcs-preview'
+  const previewRole = doc.createElement('div')
+  previewRole.className = 'hcs-preview-role'
+  const previewTextEl = doc.createElement('div')
+  previewTextEl.className = 'hcs-preview-text'
+  const previewHint = doc.createElement('div')
+  previewHint.className = 'hcs-preview-hint'
+  previewHint.textContent = t('rail.jump')
+  preview.append(previewRole, previewTextEl, previewHint)
+  rail.append(marksBox, ghost, thumb, preview)
+  container.appendChild(rail)
+
+  let marks = []
+  let thumbH = 0
+  let railH = 0
+  let frame = 0
+  let markTimer = 0
+  let dirtyMarks = true
+  let dragging = false
+  let dragOffset = 0
+  let hoverMark = null
+
+  const railBox = () => rail.getBoundingClientRect()
+
+  const markLabel = mark => {
+    if (!mark.label) {
+      mark.label = options.markLabel
+        ? options.markLabel(mark)
+        : previewText(mark.el?.textContent || '')
+    }
+    return mark.label
+  }
+
+  const setHover = mark => {
+    if (hoverMark === mark) {
+      return
+    }
+    if (hoverMark?.node) {
+      hoverMark.node.classList.remove('hcs-mark--active')
+    }
+    hoverMark = mark
+    if (mark?.node) {
+      mark.node.classList.add('hcs-mark--active')
+      const roleKey = ROLE_LABEL_KEYS[mark.kind] || 'role.assistant'
+      previewRole.textContent = t(roleKey)
+      previewRole.className = `hcs-preview-role hcs-role--${mark.kind}`
+      previewTextEl.textContent = markLabel(mark)
+      preview.classList.add('hcs-show')
+      const top = Math.max(4, Math.min(railH - 92, mark.y - 24))
+      preview.style.top = `${top}px`
+    } else {
+      preview.classList.remove('hcs-show')
+    }
+  }
+
+  const nearestMark = y => {
+    let best = null
+    let bestDist = Infinity
+    for (const mark of marks) {
+      const dist = Math.abs(mark.y - y)
+      if (dist < bestDist) {
+        bestDist = dist
+        best = mark
+      }
+    }
+    return best
+  }
+
+  const paintMarks = () => {
+    marksBox.textContent = ''
+    railH = railBox().height
+    for (const mark of marks) {
+      mark.y = mark.frac * railH
+      const node = doc.createElement('div')
+      node.className = `hcs-mark hcs-mark--${mark.kind}${mark.color === 'current' ? ' hcs-mark--current' : ''}`
+      if (mark.kind === 'project' && mark.color) {
+        node.style.background = mark.color
+      }
+      node.style.top = `${Math.round(mark.y)}px`
+      marksBox.appendChild(node)
+      mark.node = node
+    }
+    hoverMark = null
+  }
+
+  const recomputeMarks = () => {
+    markTimer = 0
+    marks = getMarks(scroller) || []
+    paintMarks()
+  }
+
+  const applyPointer = y => {
+    const box = railBox()
+    scroller.scrollTop = railYToScrollTop(y - dragOffset, box.height, scroller.clientHeight, scroller.scrollHeight, thumbH)
+  }
+
+  const measure = () => {
+    frame = 0
+    const box = railBox()
+    const containerBox = container.getBoundingClientRect()
+    const scrollerBox = scroller.getBoundingClientRect()
+    rail.style.top = `${Math.max(0, scrollerBox.top - containerBox.top)}px`
+    rail.style.height = `${Math.max(0, scrollerBox.height)}px`
+    rail.style.right = `${Math.max(0, containerBox.right - scrollerBox.right)}px`
+    railH = box.height
+    const m = thumbMetrics(railH, scroller.clientHeight, scroller.scrollHeight, scroller.scrollTop)
+    thumbH = m.height
+    rail.dataset.scrollable = m.scrollable ? 'true' : 'false'
+    thumb.style.height = `${m.height}px`
+    thumb.style.transform = `translateY(${m.top}px)`
+    thumb.style.opacity = m.scrollable ? '' : '0'
+    rail.setAttribute('aria-valuenow', String(Math.round(m.ratio * 100)))
+    if (dirtyMarks && !markTimer) {
+      dirtyMarks = false
+      markTimer = setTimeout(recomputeMarks, 120)
+    }
+  }
+
+  const schedule = () => {
+    if (frame) {
+      return
+    }
+    frame = requestAnimationFrame(measure)
+  }
+
+  const touchMarks = () => {
+    dirtyMarks = true
+    schedule()
+  }
+
+  const onScroll = () => schedule()
+
+  const onPointerDown = event => {
+    if (event.button !== 0) {
+      return
+    }
+    event.preventDefault()
+    const box = railBox()
+    const y = event.clientY - box.top
+    const m = thumbMetrics(box.height, scroller.clientHeight, scroller.scrollHeight, scroller.scrollTop)
+    thumbH = m.height
+    if (y >= m.top && y <= m.top + m.height) {
+      dragOffset = y - m.top
+    } else {
+      dragOffset = m.height / 2
+      applyPointer(y)
+    }
+    dragging = true
+    rail.classList.add('hcs-drag')
+    setHover(null)
+    if (typeof rail.setPointerCapture === 'function') {
+      try {
+        rail.setPointerCapture(event.pointerId)
+      } catch {
+        // Pointer already released.
+      }
+    }
+  }
+
+  const onPointerMove = event => {
+    const box = railBox()
+    const y = event.clientY - box.top
+    if (dragging) {
+      applyPointer(y)
+      return
+    }
+    const m = thumbMetrics(box.height, scroller.clientHeight, scroller.scrollHeight, scroller.scrollTop)
+    ghost.style.height = `${m.height}px`
+    ghost.style.transform = `translateY(${Math.max(0, Math.min(box.height - m.height, y - m.height / 2))}px)`
+    setHover(nearestMark(y))
+  }
+
+  const endDrag = event => {
+    if (!dragging) {
+      return
+    }
+    dragging = false
+    rail.classList.remove('hcs-drag')
+    if (typeof rail.releasePointerCapture === 'function') {
+      try {
+        rail.releasePointerCapture(event.pointerId)
+      } catch {
+        // Capture already gone.
+      }
+    }
+  }
+
+  const onPointerLeave = () => {
+    setHover(null)
+  }
+
+  const onWheel = event => {
+    event.preventDefault()
+    scroller.scrollBy({ top: event.deltaY, left: 0 })
+  }
+
+  const onKeyDown = event => {
+    const page = Math.max(60, scroller.clientHeight * 0.9)
+    let handled = true
+    if (event.key === 'ArrowDown') scroller.scrollBy({ top: 64, behavior: 'smooth' })
+    else if (event.key === 'ArrowUp') scroller.scrollBy({ top: -64, behavior: 'smooth' })
+    else if (event.key === 'PageDown') scroller.scrollBy({ top: page, behavior: 'smooth' })
+    else if (event.key === 'PageUp') scroller.scrollBy({ top: -page, behavior: 'smooth' })
+    else if (event.key === 'Home') scroller.scrollTo({ top: 0, behavior: 'smooth' })
+    else if (event.key === 'End') scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })
+    else handled = false
+    if (handled) {
+      event.preventDefault()
+    }
+  }
+
+  scroller.addEventListener('scroll', onScroll, { passive: true })
+  rail.addEventListener('pointerdown', onPointerDown)
+  rail.addEventListener('pointermove', onPointerMove)
+  rail.addEventListener('pointerup', endDrag)
+  rail.addEventListener('pointercancel', endDrag)
+  rail.addEventListener('pointerleave', onPointerLeave)
+  rail.addEventListener('wheel', onWheel, { passive: false })
+  rail.addEventListener('keydown', onKeyDown)
+
+  let resizeObserver = null
+  if (typeof ResizeObserver === 'function') {
+    resizeObserver = new ResizeObserver(touchMarks)
+    resizeObserver.observe(scroller)
+    if (scroller.firstElementChild) {
+      resizeObserver.observe(scroller.firstElementChild)
+    }
+  }
+  let mutationObserver = null
+  if (typeof MutationObserver === 'function') {
+    mutationObserver = new MutationObserver(touchMarks)
+    mutationObserver.observe(scroller, { childList: true, subtree: true })
+  }
+
+  measure()
+
+  return {
+    rail,
+    relayout: () => {
+      dirtyMarks = true
+      schedule()
+    },
+    destroy: () => {
+      if (frame) cancelAnimationFrame(frame)
+      if (markTimer) clearTimeout(markTimer)
+      scroller.removeEventListener('scroll', onScroll)
+      rail.removeEventListener('pointerdown', onPointerDown)
+      rail.removeEventListener('pointermove', onPointerMove)
+      rail.removeEventListener('pointerup', endDrag)
+      rail.removeEventListener('pointercancel', endDrag)
+      rail.removeEventListener('pointerleave', onPointerLeave)
+      rail.removeEventListener('wheel', onWheel)
+      rail.removeEventListener('keydown', onKeyDown)
+      resizeObserver?.disconnect()
+      mutationObserver?.disconnect()
+      rail.remove()
+    }
+  }
+}
+
+// ── Projects & Chats map ──────────────────────────────────────────────────
+
+function ChatMap({ t, currentId }) {
+  const [rows, setRows] = React.useState(null)
+  const [error, setError] = React.useState(null)
+  const [openId, setOpenId] = React.useState(null)
+  const [more, setMore] = React.useState({})
+  const [loadingMore, setLoadingMore] = React.useState(null)
+
+  React.useEffect(() => {
+    let alive = true
+    host
+      .request('projects.tree', { preview_limit: 3 })
+      .then(payload => {
+        if (alive) setRows(normalizeTree(payload))
+      })
+      .catch(err => {
+        if (alive) setError(String(err?.message || err))
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const toggle = pid => {
+    setOpenId(prev => (prev === pid ? null : pid))
+    const row = (rows || []).find(item => item.id === pid)
+    if (!row || !row.hasMore || more[pid] || loadingMore === pid) {
+      return
+    }
+    setLoadingMore(pid)
+    host
+      .request('projects.project_sessions', { project_id: pid })
+      .then(payload => {
+        if (!payload || !payload.project) return
+        setMore(prev => ({ ...prev, [pid]: flattenSessions(payload.project) }))
+      })
+      .catch(() => {})
+      .finally(() => setLoadingMore(null))
+  }
+
+  const openSession = sessionId => {
+    $mapOpen.set(false)
+    Promise.resolve(host.openSession(sessionId)).catch(err => {
+      host.notify({ kind: 'error', message: String(err?.message || err) })
+    })
+  }
+
+  const body = []
+  if (error) {
+    body.push(React.createElement('div', { className: 'hcs-map-empty', key: 'err' }, t('map.error')))
+  } else if (!rows) {
+    body.push(React.createElement('div', { className: 'hcs-map-empty', key: 'loading' }, t('map.loading')))
+  } else if (!rows.length) {
+    body.push(React.createElement('div', { className: 'hcs-map-empty', key: 'empty' }, t('map.empty')))
+  } else {
+    for (const row of rows) {
+      const expanded = openId === row.id
+      const sessions = more[row.id] || row.sessions
+      body.push(
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            key: `p:${row.id}`,
+            className: 'hcs-proj-row',
+            onClick: () => toggle(row.id),
+            'aria-expanded': expanded
+          },
+          React.createElement('span', { className: 'hcs-proj-caret' }, expanded ? '▾' : '▸'),
+          React.createElement('span', {
+            className: 'hcs-proj-dot',
+            style: row.color ? { background: row.color } : { background: colorForProject(row.id) }
+          }),
+          React.createElement('span', { className: 'hcs-proj-name' }, row.label),
+          React.createElement('span', { className: 'hcs-proj-count' }, String(row.count))
+        )
+      )
+      if (!expanded) {
+        continue
+      }
+      if (loadingMore === row.id) {
+        body.push(React.createElement('div', { className: 'hcs-map-empty', key: `l:${row.id}` }, t('map.loading')))
+      }
+      for (const session of sessions.slice(0, 60)) {
+        const current = Boolean(currentId) && (session.id === currentId || session.id.startsWith(currentId))
+        body.push(
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              key: `s:${row.id}:${session.id}`,
+              className: `hcs-sess${current ? ' hcs-sess--current' : ''}`,
+              title: session.title,
+              onClick: () => openSession(session.id)
+            },
+            React.createElement('span', { className: 'hcs-sess-title' }, session.title),
+            React.createElement(
+              'span',
+              { className: 'hcs-sess-age' },
+              current ? t('map.current') : shortAge(session.lastActive)
+            )
+          )
+        )
+      }
+    }
+  }
+
+  return React.createElement(
+    'div',
+    { className: 'hcs-map', role: 'dialog', 'aria-label': t('map.title') },
+    React.createElement(
+      'div',
+      { className: 'hcs-map-head' },
+      React.createElement('span', null, t('map.title')),
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: 'hcs-map-close',
+          'aria-label': t('map.close'),
+          title: t('map.close'),
+          onClick: () => $mapOpen.set(false)
+        },
+        '✕'
+      )
+    ),
+    React.createElement('div', { className: 'hcs-map-body' }, ...body)
+  )
+}
+
+// ── the chat rail (chat.overlay) ──────────────────────────────────────────
+
+const $noSession = atom(null)
+
+function Rail() {
+  const chat = useChatOverlay()
+  const settings = useValue($settings)
+  const mapOpen = useValue($mapOpen)
+  const currentId = useValue(host.state?.focusedStoredSessionId || $noSession)
+  const t = usePluginI18n(ID)
+  const rootRef = React.useRef(null)
+
+  React.useEffect(() => {
+    const root = rootRef.current
+    if (!root || typeof document === 'undefined') {
+      return undefined
+    }
+    if (!settings.enabled) {
+      return undefined
+    }
+    const surface = typeof root.closest === 'function' ? root.closest('[data-chat-surface]') : null
+    const scroller = findScroller(surface, chat.height || 400)
+    if (!scroller) {
+      return undefined
+    }
+    const rail = createRail({
+      doc: root.ownerDocument || document,
+      container: root,
+      scroller,
+      t,
+      getMarks: settings.markers ? target => collectMarks(target) : () => []
+    })
+    scroller.setAttribute('data-hcs-scroller', '')
+    if (settings.hideCoreTimeline) {
+      surface?.setAttribute('data-hcs-rail-active', '')
+    }
+
+    return () => {
+      rail.destroy()
+      scroller.removeAttribute('data-hcs-scroller')
+      surface?.removeAttribute('data-hcs-rail-active')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat.width, chat.height, settings.enabled, settings.markers, settings.hideCoreTimeline])
+
+  return React.createElement(
+    'div',
+    { className: 'hcs-root', ref: rootRef, 'data-hcs-root': '' },
+    React.createElement(
+      'button',
+      {
+        type: 'button',
+        className: 'hcs-mapbtn',
+        title: t('map.open'),
+        'aria-label': t('map.open'),
+        onClick: () => $mapOpen.set(!$mapOpen.get())
+      },
+      React.createElement('span', { 'aria-hidden': 'true' }, '☰')
+    ),
+    mapOpen ? React.createElement(ChatMap, { t, currentId }) : null
+  )
+}
+
+// ── the middle-pane rail ──────────────────────────────────────────────────
+
+/** One rail per middle-pane list. Reconciles on a timer because the list is
+ *  remounted by the app (project drill-in, section collapse, sort changes). */
+export function createSidebarRail(ctx, translate) {
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    return { start: () => () => {} }
+  }
+  let mounted = null
+
+  const teardown = () => {
+    if (!mounted) {
+      return
+    }
+    mounted.rail.destroy()
+    mounted.container.remove()
+    if (mounted.prevPosition !== null) {
+      mounted.parent.style.position = mounted.prevPosition
+    }
+    mounted.scroller.removeAttribute('data-hcs-scroller')
+    mounted = null
+  }
+
+  const mountFor = scroller => {
+    let parent = scroller.parentElement
+    while (parent && typeof getComputedStyle === 'function' && getComputedStyle(parent).display === 'contents') {
+      parent = parent.parentElement
+    }
+    if (!parent) {
+      return
+    }
+    let prevPosition = null
+    if (typeof getComputedStyle === 'function' && getComputedStyle(parent).position === 'static') {
+      prevPosition = parent.style.position
+      parent.style.position = 'relative'
+    }
+    const container = document.createElement('div')
+    container.className = 'hcs-root hcs-side-root'
+    parent.appendChild(container)
+    scroller.setAttribute('data-hcs-scroller', '')
+    const rail = createRail({
+      doc: document,
+      container,
+      scroller,
+      t: translate,
+      getMarks: target =>
+        collectSidebarMarks(
+          target,
+          host.state?.focusedStoredSessionId?.get?.() || '',
+          $settings.get().markers ? MAX_MARKS : 0
+        ),
+      markLabel: mark => {
+        if (mark.kind === 'project') {
+          return firstLine(mark.el?.innerText || mark.el?.textContent || '', 90)
+        }
+        const row = typeof mark.el?.closest === 'function' ? mark.el.closest('button') : null
+        return firstLine((row || mark.el)?.innerText || mark.el?.textContent || '', 110)
+      }
+    })
+    mounted = { scroller, container, rail, parent, prevPosition }
+  }
+
+  const reconcile = () => {
+    try {
+      const settings = $settings.get()
+      if (!settings.enabled || !settings.sidebar) {
+        teardown()
+        return
+      }
+      const scroller = findSidebarScroller()
+      if (!scroller) {
+        teardown()
+        return
+      }
+      if (mounted && mounted.scroller === scroller && mounted.container.isConnected) {
+        mounted.rail.relayout()
+        return
+      }
+      teardown()
+      mountFor(scroller)
+    } catch {
+      // A layout the app has halfway torn down must never take the plugin with it.
+    }
+  }
+
+  return {
+    start: () => {
+      reconcile()
+      const timer = window.setInterval(reconcile, SIDEBAR_POLL_MS)
+      return () => {
+        window.clearInterval(timer)
+        teardown()
+      }
+    }
+  }
+}
+
+// ── copy ──────────────────────────────────────────────────────────────────
+
+const BUNDLES = {
+  en: {
+    'map.open': 'Projects and chats map',
+    'map.title': 'Projects & chats',
+    'map.close': 'Close',
+    'map.current': 'here',
+    'map.empty': 'No chats yet',
+    'map.loading': 'Loading…',
+    'map.error': 'Could not load the chat list',
+    'rail.label': 'Scrollbar — drag, click or use the arrow keys',
+    'rail.jump': 'Click to jump here',
+    'role.user': 'You',
+    'role.assistant': 'Hermes',
+    'role.system': 'System',
+    'role.error': 'Error',
+    'role.project': 'Project',
+    'role.session': 'Chat'
+  },
+  zh: {
+    'map.open': '项目与对话地图',
+    'map.title': '项目与对话',
+    'map.close': '关闭',
+    'map.current': '当前',
+    'map.empty': '还没有对话',
+    'map.loading': '加载中…',
+    'map.error': '读取对话列表失败',
+    'rail.label': '滚动条 —— 可拖动、点击或用方向键',
+    'rail.jump': '点击跳到这里',
+    'role.user': '你',
+    'role.assistant': 'Hermes',
+    'role.system': '系统',
+    'role.error': '错误',
+    'role.project': '项目',
+    'role.session': '对话'
+  },
+  'zh-hant': {
+    'map.open': '專案與對話地圖',
+    'map.title': '專案與對話',
+    'map.close': '關閉',
+    'map.current': '當前',
+    'map.empty': '未有對話',
+    'map.loading': '載入中…',
+    'map.error': '讀取對話清單失敗',
+    'rail.label': '滾動條 —— 可拖動、點擊或用方向鍵',
+    'rail.jump': '點擊跳到這裏',
+    'role.user': '你',
+    'role.assistant': 'Hermes',
+    'role.system': '系統',
+    'role.error': '錯誤',
+    'role.project': '專案',
+    'role.session': '對話'
+  },
+  ja: {
+    'map.open': 'プロジェクトとチャットのマップ',
+    'map.title': 'プロジェクトとチャット',
+    'map.close': '閉じる',
+    'map.current': '現在',
+    'map.empty': 'チャットはまだありません',
+    'map.loading': '読み込み中…',
+    'map.error': 'チャット一覧を読み込めませんでした',
+    'rail.label': 'スクロールバー — ドラッグ、クリック、矢印キー',
+    'rail.jump': 'クリックでここへ移動',
+    'role.user': 'あなた',
+    'role.assistant': 'Hermes',
+    'role.system': 'システム',
+    'role.error': 'エラー',
+    'role.project': 'プロジェクト',
+    'role.session': 'チャット'
+  },
+  es: {
+    'map.open': 'Mapa de proyectos y chats',
+    'map.title': 'Proyectos y chats',
+    'map.close': 'Cerrar',
+    'map.current': 'aquí',
+    'map.empty': 'Aún no hay chats',
+    'map.loading': 'Cargando…',
+    'map.error': 'No se pudo cargar la lista de chats',
+    'rail.label': 'Barra de desplazamiento: arrastra, haz clic o usa las flechas',
+    'rail.jump': 'Haz clic para saltar aquí',
+    'role.user': 'Tú',
+    'role.assistant': 'Hermes',
+    'role.system': 'Sistema',
+    'role.error': 'Error',
+    'role.project': 'Proyecto',
+    'role.session': 'Chat'
+  },
+  fr: {
+    'map.open': 'Carte des projets et chats',
+    'map.title': 'Projets et chats',
+    'map.close': 'Fermer',
+    'map.current': 'ici',
+    'map.empty': 'Aucun chat pour le moment',
+    'map.loading': 'Chargement…',
+    'map.error': 'Impossible de charger la liste des chats',
+    'rail.label': 'Barre de défilement : glisser, cliquer ou flèches',
+    'rail.jump': 'Cliquer pour aller ici',
+    'role.user': 'Vous',
+    'role.assistant': 'Hermes',
+    'role.system': 'Système',
+    'role.error': 'Erreur',
+    'role.project': 'Projet',
+    'role.session': 'Chat'
+  },
+  de: {
+    'map.open': 'Karte der Projekte und Chats',
+    'map.title': 'Projekte & Chats',
+    'map.close': 'Schließen',
+    'map.current': 'hier',
+    'map.empty': 'Noch keine Chats',
+    'map.loading': 'Lädt…',
+    'map.error': 'Chat-Liste konnte nicht geladen werden',
+    'rail.label': 'Scrollleiste: ziehen, klicken oder Pfeiltasten',
+    'rail.jump': 'Klicken, um hierher zu springen',
+    'role.user': 'Du',
+    'role.assistant': 'Hermes',
+    'role.system': 'System',
+    'role.error': 'Fehler',
+    'role.project': 'Projekt',
+    'role.session': 'Chat'
+  }
+}
+
+// ── settings ──────────────────────────────────────────────────────────────
+
+function readSettings(ctx) {
+  let saved = null
+  try {
+    saved = ctx.storage.get(STORE_KEY, null)
+  } catch {
+    saved = null
+  }
+  const pick = (key, fallback) => (typeof saved?.[key] === 'boolean' ? saved[key] : fallback)
+  $settings.set({
+    enabled: pick('enabled', DEFAULTS.enabled),
+    markers: pick('markers', DEFAULTS.markers),
+    hideCoreTimeline: pick('hideCoreTimeline', DEFAULTS.hideCoreTimeline),
+    sidebar: pick('sidebar', DEFAULTS.sidebar)
+  })
+}
+
+function patchSettings(ctx, patch) {
+  const next = { ...$settings.get(), ...patch }
+  $settings.set(next)
+  try {
+    ctx.storage.set(STORE_KEY, next)
+  } catch {
+    // Storage unavailable — the toggle still applies for this session.
+  }
+}
+
+/** The zero-size anchor parked in every sidebar chat row (sessionRow.leading):
+ *  it is what the middle-pane rail measures rows with. */
+function RowAnchor({ sessionId }) {
+  return React.createElement('span', {
+    className: 'hcs-row-anchor',
+    'data-hcs-row': sessionId || '',
+    'aria-hidden': 'true'
+  })
+}
+
+export default {
+  id: ID,
+  name: 'Chat Scrollbar & Chats Map (Hermes Desktop)',
+  description:
+    'Hermes Desktop plugin: always-visible VS Code style scrollbars for the chat and for the middle Chats pane (projects + conversations), with per-project colour ticks, turn markers, hover previews, click-to-jump and a Projects & chats map. The built-in scrollbar thumb is transparent until you hover the scroller, so long chats and lists look like they cannot be scrolled; these rails keep the position visible at all times.',
+  defaultEnabled: true,
+  register(ctx) {
+    readSettings(ctx)
+    try {
+      ensureStyle()
+    } catch {
+      // A missing style node must never take the rail down.
+    }
+    try {
+      ctx.i18n?.register(BUNDLES)
+    } catch {
+      // Copy falls back to the raw keys.
+    }
+
+    const translate = (key, ...args) => {
+      try {
+        if (typeof ctx.i18n?.t === 'function') {
+          return ctx.i18n.t(key, ...args)
+        }
+      } catch {
+        // fall through to the English bundle
+      }
+      return BUNDLES.en[key] || key
+    }
+
+    ctx.register({
+      id: 'rail',
+      area: CHAT_OVERLAY_AREA,
+      render: () => React.createElement(Rail)
+    })
+
+    ctx.register({
+      id: 'row-anchor',
+      area: SESSION_ROW_AREAS.leading,
+      data: {
+        render: ({ sessionId }) => React.createElement(RowAnchor, { sessionId })
+      }
+    })
+
+    ctx.register({
+      id: 'toggle-rail',
+      area: PALETTE_AREA,
+      data: {
+        id: 'chat-scrollbar.toggle',
+        label: 'Chat scrollbar rail: on / off',
+        keywords: ['scrollbar', 'scroll', 'rail', 'chat'],
+        detail: () => ($settings.get().enabled ? 'on' : 'off'),
+        detailVariant: 'state',
+        keepOpen: true,
+        run: () => patchSettings(ctx, { enabled: !$settings.get().enabled })
+      }
+    })
+
+    ctx.register({
+      id: 'toggle-sidebar',
+      area: PALETTE_AREA,
+      data: {
+        id: 'chat-scrollbar.sidebar',
+        label: 'Chats list scrollbar rail: on / off',
+        keywords: ['scrollbar', 'scroll', 'rail', 'sidebar', 'projects', 'chats'],
+        detail: () => ($settings.get().sidebar ? 'on' : 'off'),
+        detailVariant: 'state',
+        keepOpen: true,
+        run: () => patchSettings(ctx, { sidebar: !$settings.get().sidebar })
+      }
+    })
+
+    ctx.register({
+      id: 'toggle-markers',
+      area: PALETTE_AREA,
+      data: {
+        id: 'chat-scrollbar.markers',
+        label: 'Scrollbar markers on / off',
+        keywords: ['scrollbar', 'markers', 'turns', 'chat'],
+        detail: () => ($settings.get().markers ? 'on' : 'off'),
+        detailVariant: 'state',
+        keepOpen: true,
+        run: () => patchSettings(ctx, { markers: !$settings.get().markers })
+      }
+    })
+
+    ctx.register({
+      id: 'open-map',
+      area: PALETTE_AREA,
+      data: {
+        id: 'chat-scrollbar.map',
+        label: 'Open the Projects & chats map',
+        keywords: ['map', 'projects', 'chats', 'sessions', 'navigate'],
+        run: () => $mapOpen.set(true)
+      }
+    })
+
+    // Middle-pane rail manager: lifetime tied to the plugin, not to a render.
+    try {
+      const manager = createSidebarRail(ctx, translate)
+      const stop = manager.start()
+      if (typeof ctx.onDispose === 'function') {
+        ctx.onDispose(stop)
+      }
+    } catch {
+      // The chat rail and the map keep working without the middle-pane rail.
+    }
+  }
+}
