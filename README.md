@@ -46,6 +46,14 @@ Demo in your language:
 | French | [docs/how-to-use.fr.gif](docs/how-to-use.fr.gif) |
 | German | [docs/how-to-use.de.gif](docs/how-to-use.de.gif) |
 
+## The middle Chats pane rail
+
+![Middle Chats pane: coloured tick per project, grey tick per chat, thumb, hover preview](docs/sidebar-rail.png)
+
+Each project gets its own colour (hashed from the project's name, so it stays the same
+everywhere). Every chat row under it gets a grey tick; the chat you are reading is lit in
+the accent colour. Hover the rail to preview the row nearest the pointer, click to jump.
+
 ## Install
 
 ### Route 1 — Hermes Market (the normal door)

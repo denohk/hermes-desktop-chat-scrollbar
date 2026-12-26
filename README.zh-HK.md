@@ -45,6 +45,13 @@ App 本身嘅捲動條手指，喺滑鼠未移去 scroller 之前係**透明**�
 | Français | [docs/how-to-use.fr.gif](docs/how-to-use.fr.gif) |
 | Deutsch | [docs/how-to-use.de.gif](docs/how-to-use.de.gif) |
 
+## 中間 Chats 清單欄
+
+![中間 Chats 清單：每個專案一隻色嘅刻度、對話灰色刻度、手指、懸停預覽](docs/sidebar-rail.png)
+
+每個專案一隻色（用專案名 hash，所以次次一樣）。專案下面每個對話一個灰色刻度，你而家
+讀緊嗰個就用主題色亮起。滑鼠移去 rail 睇最接近嗰行嘅預覽，點一下即跳去。
+
 ## 安裝
 
 ### 方法一：Hermes Market（正路）
